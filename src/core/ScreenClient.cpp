@@ -1,0 +1,279 @@
+#include "core/ScreenClient.h"
+#include "codec/VideoDecoder.h"
+#include "common/FpsLog.h"
+#include "net/ControlChannel.h"
+#include "net/MulticastReceiver.h"
+
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QThread>
+
+// ---------------------------------------------------------------- receive worker
+
+class ScreenClient::RecvWorker : public QThread {
+public:
+    RecvWorker(ScreenClient* owner, ClientSettings s, ThreadQueue<ReceivedFrame>* out)
+        : owner_(owner), settings_(std::move(s)), out_(out) {}
+
+    void requestStop() { stop_.store(true); }
+
+protected:
+    void run() override {
+        MulticastReceiver rx;
+        QString err;
+        if (!rx.init(settings_.group, settings_.port, settings_.interfaceIndex, &err)) {
+            notify("接收初始化失败: " + err);
+            finish(1);
+            return;
+        }
+        notify(QString("已加入组播 %1:%2, 等待画面...")
+                   .arg(settings_.group.toString())
+                   .arg(settings_.port));
+
+        ControlClient ctrl;
+        const quint16 ctrlPort = static_cast<quint16>(settings_.port + 1);
+        qint64 lastKeyReqMs = 0;
+        bool requestedOnJoin = false;
+        QElapsedTimer reqClock;
+        reqClock.start();
+
+        while (!stop_.load()) {
+            // wait for data with a bounded time slice so we can honour stop()
+            rx.poll(*out_);
+
+            // as soon as we learn the server address, ask for an IDR so a
+            // mid-stream joiner syncs in ~1 RTT instead of waiting for the
+            // next periodic keyframe
+            if (!requestedOnJoin && !rx.senderAddress().isNull()) {
+                ctrl.send(rx.senderAddress(), ctrlPort, ctrl::RequestKeyframe);
+                requestedOnJoin = true;
+                lastKeyReqMs = reqClock.elapsed();
+            }
+
+            // unrecoverable loss (or decode error) -> ask the server for an
+            // on-demand IDR
+            const bool wantKey = rx.takeLossEvent() || owner_->needKeyframe_.exchange(false);
+            if (wantKey) {
+                const QHostAddress srv = rx.senderAddress();
+                const qint64 nowMs = reqClock.elapsed();
+                if (!srv.isNull() && nowMs - lastKeyReqMs > 100) {
+                    ctrl.send(srv, ctrlPort, ctrl::RequestKeyframe);
+                    lastKeyReqMs = nowMs;
+                }
+            }
+
+            // refresh stats
+            owner_->packetsReceived_.store(rx.packetsReceived());
+            owner_->symbolsRecovered_.store(rx.dataRecovered());
+            owner_->framesDelivered_.store(rx.framesDelivered());
+            owner_->drops_.store(rx.drops());
+
+            // bounded wait (MulticastReceiver::poll drains all pending, then sleep)
+            for (int i = 0; i < 2 && !stop_.load(); ++i)
+                msleep(1);
+        }
+        notify("接收已停止");
+        finish(0);
+    }
+
+private:
+    void notify(const QString& msg) {
+        QMetaObject::invokeMethod(owner_, [owner = owner_, msg] { emit owner->messageLogged(msg); },
+                                  Qt::QueuedConnection);
+    }
+    void finish(int code) {
+        QMetaObject::invokeMethod(owner_, [owner = owner_, code] { emit owner->stopped(code); },
+                                  Qt::QueuedConnection);
+    }
+    ScreenClient* owner_;
+    ClientSettings settings_;
+    ThreadQueue<ReceivedFrame>* out_;
+    std::atomic<bool> stop_{false};
+};
+
+// ---------------------------------------------------------------- decode worker
+
+class ScreenClient::DecodeWorker : public QThread {
+public:
+    DecodeWorker(ScreenClient* owner, ThreadQueue<ReceivedFrame>* in, bool hw)
+        : owner_(owner), in_(in), hwDecode_(hw) {}
+
+    void requestStop() { stop_.store(true); }
+
+protected:
+    void run() override {
+        VideoDecoder dec;
+        QString err;
+        bool decOpen = false;      // opened lazily with the codec of the first frame
+        AVCodecID decCodec = AV_CODEC_ID_H264;
+
+        QElapsedTimer fpsClock;
+        fpsClock.start();
+        qint64 lastFpsMs = 0;
+        qint64 fpsCount = 0;
+        qint64 lastDecodeLogMs = 0;
+
+        while (!stop_.load()) {
+            ReceivedFrame rf;
+            if (!in_->pop(rf, 100)) continue; // timeout keeps the loop reactive
+
+            static const bool noDecode = [] {
+                const char* v = getenv("AUTOTEST_NODECODE");
+                return v && *v == '1';
+            }();
+            if (noDecode) continue;
+
+            // Open the decoder on the first frame, matching the stream codec.
+            if (!decOpen || decCodec != (rf.codec == pkt::kCodecHevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264)) {
+                decCodec = (rf.codec == pkt::kCodecHevc) ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264;
+                if (!dec.open(decCodec, &err, hwDecode_)) {
+                    notify("解码器打开失败: " + err);
+                    finish(1);
+                    return;
+                }
+                decOpen = true;
+                owner_->decodeBackend_ = dec.hwBackend().toStdString();
+                notify(QString("解码器: %1 (%2)")
+                           .arg(dec.hwBackend())
+                           .arg(decCodec == AV_CODEC_ID_HEVC ? "HEVC" : "H.264"));
+            }
+
+            auto res = dec.decode(rf.au);
+            if (res.error) {
+                owner_->decodeErrors_.fetch_add(1);
+                owner_->needKeyframe_.store(true); // ask the server for an IDR
+                continue; // corrupt data -> next keyframe will resync
+            }
+            if (!res.decoded) {
+                owner_->decodeNoFrame_.fetch_add(1);
+                continue;
+            }
+
+            // Both sides store epoch-ms truncated to uint32; wrap-aware
+            // subtraction yields the correct (small) end-to-end latency.
+            const uint32_t nowMs = static_cast<uint32_t>(QDateTime::currentMSecsSinceEpoch());
+            qint64 latency = static_cast<qint64>(nowMs - rf.timestampMs);
+            owner_->framesDecoded_.fetch_add(1);
+            owner_->lastLatencyMs_.store(latency);
+            owner_->lastFrameBytes_.store(rf.au.size());
+
+            const qint64 dNow = fpsClock.elapsed();
+            if (lastDecodeLogMs > 0) fpslog::record("dec", dNow - lastDecodeLogMs);
+            lastDecodeLogMs = dNow;
+
+            // rolling FPS (updated every 500 ms)
+            ++fpsCount;
+            const qint64 fpElapsed = fpsClock.elapsed();
+            if (fpElapsed - lastFpsMs >= 500) {
+                if (fpElapsed > lastFpsMs)
+                    owner_->fpsX10_.store(fpsCount * 10000 / (fpElapsed - lastFpsMs));
+                fpsCount = 0;
+                lastFpsMs = fpElapsed;
+            }
+
+            // Store into the single latest-frame slot (the GUI pulls it from
+            // its own timer). No event queue, so delivery can never get stuck.
+            {
+                QMutexLocker lock(&owner_->latestMutex_);
+                owner_->latestImage_ = res.image;
+                owner_->latestLatency_ = static_cast<quint32>(latency);
+                owner_->latestDirty_ = true;
+            }
+        }
+        notify("解码已停止");
+        finish(0);
+    }
+
+private:
+    void notify(const QString& msg) {
+        QMetaObject::invokeMethod(owner_, [owner = owner_, msg] { emit owner->messageLogged(msg); },
+                                  Qt::QueuedConnection);
+    }
+    void finish(int code) {
+        QMetaObject::invokeMethod(owner_, [owner = owner_, code] { emit owner->stopped(code); },
+                                  Qt::QueuedConnection);
+    }
+    ScreenClient* owner_;
+    ThreadQueue<ReceivedFrame>* in_;
+    bool hwDecode_;
+    std::atomic<bool> stop_{false};
+};
+
+// ---------------------------------------------------------------- API
+
+ScreenClient::ScreenClient(QObject* parent) : QObject(parent) {
+    framesQueue_ = new ThreadQueue<ReceivedFrame>(24);
+}
+
+ScreenClient::~ScreenClient() { stop(); }
+
+bool ScreenClient::start(const ClientSettings& s, QString* err) {
+    Q_UNUSED(err);
+    if (running_.load()) return true;
+
+    framesQueue_->clear();
+    running_.store(true);
+    packetsReceived_.store(0);
+    symbolsRecovered_.store(0);
+    framesDelivered_.store(0);
+    drops_.store(0);
+    framesDecoded_.store(0);
+    lastLatencyMs_.store(0);
+
+    decodeErrors_.store(0);
+    decodeNoFrame_.store(0);
+    {
+        QMutexLocker lock(&latestMutex_);
+        latestImage_ = QImage();
+        latestLatency_ = 0;
+        latestDirty_ = false;
+    }
+    displayedFrames_ = 0;
+
+    decodeWorker_ = new DecodeWorker(this, framesQueue_, s.hardwareDecode);
+    recvWorker_   = new RecvWorker(this, s, framesQueue_);
+
+    decodeWorker_->start();
+    recvWorker_->start();
+    return true;
+}
+
+void ScreenClient::stop() {
+    if (recvWorker_) {
+        recvWorker_->requestStop();
+        if (!recvWorker_->wait(3000)) { recvWorker_->terminate(); recvWorker_->wait(); }
+        recvWorker_->deleteLater();
+        recvWorker_ = nullptr;
+    }
+    if (decodeWorker_) {
+        decodeWorker_->requestStop();
+        if (!decodeWorker_->wait(3000)) { decodeWorker_->terminate(); decodeWorker_->wait(); }
+        decodeWorker_->deleteLater();
+        decodeWorker_ = nullptr;
+    }
+    running_.store(false);
+}
+
+ScreenClient::Stats ScreenClient::stats() const {
+    Stats st;
+    st.packetsReceived  = packetsReceived_.load();
+    st.symbolsRecovered = symbolsRecovered_.load();
+    st.framesDelivered  = framesDelivered_.load();
+    st.drops            = drops_.load();
+    st.framesDecoded    = framesDecoded_.load();
+    st.decodeErrors     = decodeErrors_.load();
+    st.decodeNoFrame    = decodeNoFrame_.load();
+    st.lastLatencyMs    = lastLatencyMs_.load();
+    st.lastFrameBytes   = lastFrameBytes_.load();
+    return st;
+}
+
+bool ScreenClient::takeLatestFrame(QImage& img, quint32& latencyMs) {
+    QMutexLocker lock(&latestMutex_);
+    if (!latestDirty_) return false;
+    latestDirty_ = false;
+    img = latestImage_;
+    latencyMs = latestLatency_;
+    ++displayedFrames_;
+    return !img.isNull();
+}

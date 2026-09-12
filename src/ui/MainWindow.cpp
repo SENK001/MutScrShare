@@ -1,0 +1,384 @@
+#include "ui/MainWindow.h"
+#include "ui/VideoViewWindow.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QElapsedTimer>
+#include <QGridLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QImage>
+#include <QLabel>
+#include <QLineEdit>
+#include <QNetworkInterface>
+#include <QPainter>
+#include <QPixmap>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QTime>
+#include <QTimer>
+#include <QVBoxLayout>
+
+#include "protocol/Packet.h"
+
+namespace {
+
+// Encoder combo entries map directly onto EncoderKind by index.
+struct EncComboEntry {
+    QString label;
+    EncoderKind kind;
+};
+const std::vector<EncComboEntry>& encoderChoices() {
+    static const std::vector<EncComboEntry> v = {
+        {"自动 (硬件优先)", EncoderKind::Auto},
+        {"AMF (AMD)", EncoderKind::Amf},
+        {"MediaFoundation", EncoderKind::MediaFoundation},
+        {"QSV (Intel)", EncoderKind::Qsv},
+        {"NVENC (NVIDIA)", EncoderKind::Nvenc},
+        {"libx264 (软件)", EncoderKind::X264},
+    };
+    return v;
+}
+
+} // namespace
+
+MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
+    setWindowTitle("MutScrShare - 局域网屏幕共享 (DXGI + FFmpeg + UDP组播)");
+    resize(520, 760);
+
+    auto* central = new QWidget(this);
+    setCentralWidget(central);
+    auto* root = new QHBoxLayout(central);
+
+    // ---------------- left control panel ----------------
+    auto* leftPanel = new QVBoxLayout;
+
+    // sharing group
+    auto* shareBox = new QGroupBox("分享 (服务端)");
+    auto* shareL = new QVBoxLayout(shareBox);
+    auto* monRow = new QHBoxLayout;
+    monRow->addWidget(new QLabel("屏幕:"));
+    monitorCombo_ = new QComboBox;
+    monRow->addWidget(monitorCombo_, 1);
+    auto* refBtn = new QPushButton("刷新");
+    connect(refBtn, &QPushButton::clicked, this, &MainWindow::refreshMonitors);
+    monRow->addWidget(refBtn);
+    shareL->addLayout(monRow);
+
+    auto* encRow = new QHBoxLayout;
+    encRow->addWidget(new QLabel("编码器:"));
+    encoderCombo_ = new QComboBox;
+    for (const auto& e : encoderChoices()) encoderCombo_->addItem(e.label);
+    encRow->addWidget(encoderCombo_, 1);
+    shareL->addLayout(encRow);
+
+    auto* pRow = new QHBoxLayout;
+    pRow->addWidget(new QLabel("帧率:"));
+    fpsSpin_ = new QSpinBox; fpsSpin_->setRange(1, 60); fpsSpin_->setValue(30);
+    pRow->addWidget(fpsSpin_);
+    pRow->addWidget(new QLabel("码率:"));
+    mbpsSpin_ = new QSpinBox; mbpsSpin_->setRange(1, 200); mbpsSpin_->setValue(4);
+    mbpsSpin_->setSuffix(" Mbps");
+    pRow->addWidget(mbpsSpin_, 1);
+    shareL->addLayout(pRow);
+
+    auto* srvIfRow = new QHBoxLayout;
+    srvIfRow->addWidget(new QLabel("网卡:"));
+    srvNetIfCombo_ = new QComboBox;
+    srvIfRow->addWidget(srvNetIfCombo_, 1);
+    auto* srvIfBtn = new QPushButton("刷新");
+    connect(srvIfBtn, &QPushButton::clicked, this, &MainWindow::refreshInterfaces);
+    srvIfRow->addWidget(srvIfBtn);
+    shareL->addLayout(srvIfRow);
+
+    cursorCheck_ = new QCheckBox("显示鼠标指针");
+    cursorCheck_->setChecked(true);
+    shareL->addWidget(cursorCheck_);
+
+    serverBtn_ = new QPushButton("开始分享");
+    serverBtn_->setCheckable(true);
+    shareL->addWidget(serverBtn_);
+    leftPanel->addWidget(shareBox);
+
+    // viewing group
+    auto* viewBox = new QGroupBox("观看 (客户端)");
+    auto* viewL = new QVBoxLayout(viewBox);
+    hwDecodeCheck_ = new QCheckBox("硬件解码 (D3D11VA, 不可用时自动软解)");
+    hwDecodeCheck_->setChecked(true);
+    viewL->addWidget(hwDecodeCheck_);
+
+    auto* ifRow = new QHBoxLayout;
+    ifRow->addWidget(new QLabel("网卡:"));
+    netIfCombo_ = new QComboBox;
+    ifRow->addWidget(netIfCombo_, 1);
+    auto* ifBtn = new QPushButton("刷新");
+    connect(ifBtn, &QPushButton::clicked, this, &MainWindow::refreshInterfaces);
+    ifRow->addWidget(ifBtn);
+    viewL->addLayout(ifRow);
+
+    clientBtn_ = new QPushButton("开始观看");
+    clientBtn_->setCheckable(true);
+    viewL->addWidget(clientBtn_);
+    leftPanel->addWidget(viewBox);
+
+    // session params
+    auto* netBox = new QGroupBox("组播会话");
+    auto* netL = new QGridLayout(netBox);
+    groupEdit_ = new QLineEdit(pkt::kDefaultGroup);
+    portSpin_  = new QSpinBox; portSpin_->setRange(1, 65535); portSpin_->setValue(pkt::kDefaultPort);
+    netL->addWidget(new QLabel("组播地址:"), 0, 0);
+    netL->addWidget(groupEdit_, 0, 1);
+    netL->addWidget(new QLabel("端口:"), 1, 0);
+    netL->addWidget(portSpin_, 1, 1);
+    leftPanel->addWidget(netBox);
+
+    statusLabel_ = new QLabel("就绪");
+    statusLabel_->setWordWrap(true);
+    leftPanel->addWidget(statusLabel_);
+
+    statsLabel_ = new QLabel("-");
+    statsLabel_->setWordWrap(true);
+    leftPanel->addWidget(statsLabel_);
+
+    logView_ = new QPlainTextEdit;
+    logView_->setReadOnly(true);
+    logView_->setMaximumBlockCount(500);
+    leftPanel->addWidget(logView_, 1);
+
+    root->addLayout(leftPanel, 0);
+
+    // ---------------- connections ----------------
+    connect(&server_, &ScreenServer::messageLogged, this, &MainWindow::log);
+    connect(&server_, &ScreenServer::stopped, this,
+            [this](int code) {
+                if (serverBtn_) serverBtn_->setChecked(false);
+                if (code != 0) log("服务端异常退出");
+                else log("服务端已停止");
+            });
+    connect(serverBtn_, &QPushButton::clicked, this, &MainWindow::onServerToggle);
+
+    connect(&client_, &ScreenClient::messageLogged, this, &MainWindow::log);
+    connect(&client_, &ScreenClient::stopped, this,
+            [this](int code) {
+                if (clientBtn_) clientBtn_->setChecked(false);
+                if (code != 0) log("客户端异常退出");
+                else log("客户端已停止");
+            });
+    connect(clientBtn_, &QPushButton::clicked, this, &MainWindow::onClientToggle);
+
+    statsTimer_ = new QTimer(this);
+    statsTimer_->setInterval(500);
+    connect(statsTimer_, &QTimer::timeout, this, &MainWindow::updateStats);
+    statsTimer_->start();
+
+    // GUI pulls the newest decoded frame at its own pace (robust against any
+    // cross-thread event backlog).
+    frameTimer_ = new QTimer(this);
+    frameTimer_->setTimerType(Qt::PreciseTimer);
+    frameTimer_->setInterval(5);
+    connect(frameTimer_, &QTimer::timeout, this, &MainWindow::pullFrame);
+    frameTimer_->start();
+
+    refreshMonitors();
+    refreshInterfaces();
+    log("就绪。可在本机同时开启“分享”和“观看”进行回环测试。");
+
+    // diagnostics/automation: MSS_AUTOSTART=1 starts share + watch
+    if (qgetenv("MSS_AUTOSTART") == "1") {
+        QTimer::singleShot(300, this, [this] {
+            onServerToggle(); // share
+            onClientToggle(); // watch
+        });
+    }
+}
+
+MainWindow::~MainWindow() = default;
+
+// ---------------------------------------------------------------- toggles
+
+void MainWindow::onServerToggle() {
+    if (server_.running()) {
+        server_.stop();
+        serverBtn_->setChecked(false);
+        log("正在停止服务端...");
+        return;
+    }
+    if (monitors_.isEmpty()) { log("未检测到可捕获的显示器"); serverBtn_->setChecked(false); return; }
+
+    ServerSettings s;
+    s.monitorDeviceName = monitors_[monitorCombo_->currentIndex()].name;
+    const auto& ch = encoderChoices()[encoderCombo_->currentIndex()];
+    s.encoder = ch.kind;
+    s.fps = fpsSpin_->value();
+    s.bitrate = mbpsSpin_->value() * 1000000LL;
+    s.group = QHostAddress(groupEdit_->text().trimmed());
+    s.port = static_cast<quint16>(portSpin_->value());
+    s.interfaceIndex = srvNetIfCombo_->currentData().toInt();
+    s.showCursor = cursorCheck_->isChecked();
+
+    QString err;
+    if (!server_.start(s, &err)) {
+        log("启动服务端失败: " + err);
+        serverBtn_->setChecked(false);
+        return;
+    }
+    log(QString("服务端启动: %1 (%2), %3fps, %4 Mbps, FEC k=16 r=4")
+            .arg(ch.label).arg(monitors_[monitorCombo_->currentIndex()].friendlyName)
+            .arg(s.fps).arg(mbpsSpin_->value()));
+}
+
+void MainWindow::onClientToggle() {
+    if (client_.running()) {
+        closeViewer();
+        client_.stop();
+        clientBtn_->setChecked(false);
+        log("正在停止客户端...");
+        return;
+    }
+    ClientSettings s;
+    s.group = QHostAddress(groupEdit_->text().trimmed());
+    s.port = static_cast<quint16>(portSpin_->value());
+    s.interfaceIndex = netIfCombo_->currentData().toInt();
+    s.hardwareDecode = hwDecodeCheck_->isChecked();
+
+    QString err;
+    if (!client_.start(s, &err)) {
+        log("启动客户端失败: " + err);
+        clientBtn_->setChecked(false);
+        return;
+    }
+    startViewer();
+    displayClock_.restart();
+    lastDisplayedCount_ = 0;
+    displaySampleMs_ = 0;
+    displayFpsX10_ = 0;
+    log(QString("客户端启动: 监听 %1:%2").arg(s.group.toString()).arg(s.port));
+}
+
+void MainWindow::startViewer() {
+    if (!viewer_) {
+        viewer_ = new VideoViewWindow();
+        connect(viewer_, &VideoViewWindow::closedByUser, this, [this] {
+            // user closed the window -> stop receiving
+            if (client_.running()) {
+                client_.stop();
+                clientBtn_->setChecked(false);
+                log("观看窗口已关闭，停止观看");
+            }
+        });
+        connect(viewer_, &QObject::destroyed, this, [this] { viewer_ = nullptr; });
+    }
+    viewer_->show();
+    viewer_->raise();
+    viewer_->activateWindow();
+}
+
+void MainWindow::closeViewer() {
+    if (viewer_) {
+        viewer_->close(); // WA_DeleteOnClose -> destroyed -> viewer_ = nullptr
+    }
+}
+
+// ---------------------------------------------------------------- refresh
+
+void MainWindow::refreshMonitors() {
+    int cur = monitorCombo_ ? monitorCombo_->currentIndex() : 0;
+    monitors_ = DxgiScreenCapture::enumerateMonitors();
+    if (!monitorCombo_) return;
+    monitorCombo_->clear();
+    for (const auto& m : monitors_)
+        monitorCombo_->addItem(QString("屏幕 %1: %2").arg(m.adapterIndex).arg(m.friendlyName), m.key());
+    if (monitors_.isEmpty())
+        monitorCombo_->addItem("(无显示器)");
+}
+
+void MainWindow::refreshInterfaces() {
+    struct IfEntry { QString text; int index; };
+    QVector<IfEntry> entries;
+    entries.append({"(默认路由)", -1});
+    interfaces_.clear();
+    const auto all = QNetworkInterface::allInterfaces();
+    for (const auto& iface : all) {
+        if (!(iface.flags() & QNetworkInterface::IsUp)) continue;
+        if (iface.flags() & QNetworkInterface::IsLoopBack) continue;
+        bool hasIpv4 = false;
+        for (const auto& e : iface.addressEntries())
+            if (e.ip().protocol() == QAbstractSocket::IPv4Protocol) { hasIpv4 = true; break; }
+        if (!hasIpv4) continue;
+        entries.append({QString("%1  (%2)").arg(iface.humanReadableName()).arg(iface.name()),
+                        iface.index()});
+        interfaces_.append({iface.humanReadableName(), iface.index()});
+    }
+
+    // keep the current pick in both combos (share / watch)
+    for (QComboBox* combo : {srvNetIfCombo_, netIfCombo_}) {
+        if (!combo) continue;
+        const int prev = combo->count() ? combo->currentData().toInt() : -1;
+        combo->clear();
+        for (const auto& e : entries) combo->addItem(e.text, e.index);
+        const int sel = combo->findData(prev);
+        combo->setCurrentIndex(sel >= 0 ? sel : 0);
+    }
+}
+
+// ---------------------------------------------------------------- frame / stats
+
+void MainWindow::pullFrame() {
+    if (!viewer_) return;
+    QImage img;
+    quint32 latencyMs = 0;
+    if (!client_.takeLatestFrame(img, latencyMs)) return;
+
+    if (!img.isNull()) {
+        viewer_->setFrame(img, latencyMs);
+        viewer_->setFps(client_.fpsX10());
+        statusLabel_->setText(QString("接收画面 %1x%2   延迟 ~%3 ms")
+                                  .arg(img.width()).arg(img.height()).arg(latencyMs));
+    }
+}
+
+void MainWindow::updateStats() {
+    QString s;
+    if (server_.running()) {
+        auto st = server_.stats();
+        double mb = st.bytesSent / 1e6;
+        s += QString("服务端: %1 帧/捕获%2 · %3 MB · 包%4\n")
+                 .arg(st.framesEncoded)
+                 .arg(st.framesCaptured)
+                 .arg(mb, 0, 'f', 1)
+                 .arg(st.datagramsSent);
+    }
+    if (client_.running()) {
+        auto st = client_.stats();
+        // display rate = frames actually handed to the viewer
+        const qint64 nowMs = displayClock_.elapsed();
+        const qint64 dispCount = client_.displayedFrames();
+        if (nowMs - displaySampleMs_ >= 500) {
+            if (nowMs > displaySampleMs_)
+                displayFpsX10_ = (dispCount - lastDisplayedCount_) * 10000 / (nowMs - displaySampleMs_);
+            lastDisplayedCount_ = dispCount;
+            displaySampleMs_ = nowMs;
+        }
+        if (viewer_) viewer_->setFps(displayFpsX10_);
+
+        const double decFps = client_.fpsX10() / 10.0;
+        const double dispFps = displayFpsX10_ / 10.0;
+        s += QString("客户端: 收包%1 · 恢复%2 · 丢帧%3 · 解码%4(%5fps) · 显示%6fps · 延迟%7 ms")
+                 .arg(st.packetsReceived)
+                 .arg(st.symbolsRecovered)
+                 .arg(st.drops)
+                 .arg(st.framesDecoded)
+                 .arg(decFps, 0, 'f', 1)
+                 .arg(dispFps, 0, 'f', 1)
+                 .arg(st.lastLatencyMs);
+    }
+    if (s.isEmpty()) s = "空闲";
+    statsLabel_->setText(s);
+}
+
+void MainWindow::log(const QString& msg) {
+    logView_->appendPlainText(QString("[%1] %2")
+                                  .arg(QTime::currentTime().toString("hh:mm:ss.zzz"))
+                                  .arg(msg));
+}

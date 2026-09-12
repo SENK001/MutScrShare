@@ -1,0 +1,44 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "vs2022-x64",
+      "displayName": "MSVC x64 (Visual Studio 2022) + vcpkg",
+      "description": "Requires the VCPKG_ROOT environment variable (points at the vcpkg checkout).",
+      "generator": "Visual Studio 17 2022",
+      "architecture": {
+        "value": "x64",
+        "strategy": "external"
+      },
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "BUILD_FEC_SELFTEST": "ON",
+        "BUILD_PIPELINE_SELFTEST": "ON",
+        "BUILD_HEADLESS_AUTOTEST": "ON",
+        "BUILD_REASSEMBLY_TEST": "ON",
+        "BUILD_CAPTURE_TIMING": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "release",
+      "displayName": "RelWithDebInfo",
+      "configurePreset": "vs2022-x64",
+      "configuration": "RelWithDebInfo"
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug",
+      "configurePreset": "vs2022-x64",
+      "configuration": "Debug"
+    }
+  ]
+}

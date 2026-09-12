@@ -1,0 +1,245 @@
+cmake_minimum_required(VERSION 3.21)
+project(MutScrShare VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+if(MSVC)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+  add_compile_options(/MP /EHsc /W3 /wd4996)
+endif()
+
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Network)
+find_package(FFMPEG REQUIRED)
+
+set(APP_SOURCES
+    src/main.cpp
+    src/common/ThreadQueue.h
+    src/common/ffheaders.h
+    src/protocol/Packet.h
+    src/protocol/Packet.cpp
+    src/fec/Gf256.h
+    src/fec/ReedSolomon.h
+    src/fec/ReedSolomon.cpp
+    src/capture/DxgiScreenCapture.h
+    src/capture/DxgiScreenCapture.cpp
+    src/codec/VideoEncoder.h
+    src/codec/VideoEncoder.cpp
+    src/codec/VideoDecoder.h
+    src/codec/VideoDecoder.cpp
+    src/net/MulticastSender.h
+    src/net/MulticastSender.cpp
+    src/net/MulticastReceiver.h
+    src/net/MulticastReceiver.cpp
+    src/net/ControlChannel.h
+    src/net/ControlChannel.cpp
+    src/core/ScreenServer.h
+    src/core/ScreenServer.cpp
+    src/core/ScreenClient.h
+    src/core/ScreenClient.cpp
+    src/ui/MainWindow.h
+    src/ui/MainWindow.cpp
+    src/ui/VideoViewWindow.h
+    src/ui/VideoViewWindow.cpp
+)
+
+add_executable(MutScrShare WIN32 ${APP_SOURCES})
+set_target_properties(MutScrShare PROPERTIES
+    AUTOMOC ON
+    AUTOUIC ON
+    AUTORCC ON
+    WIN32_EXECUTABLE TRUE
+)
+
+target_include_directories(MutScrShare PRIVATE src)
+target_include_directories(MutScrShare PRIVATE ${FFMPEG_INCLUDE_DIRS})
+
+target_link_libraries(MutScrShare PRIVATE
+    Qt6::Widgets
+    Qt6::Network
+    ${FFMPEG_LIBRARIES}
+    d3d11
+    dxgi
+)
+
+if(MSVC)
+  target_link_options(MutScrShare PRIVATE /INCREMENTAL:NO)
+endif()
+
+# Deploy runtime DLLs + Qt platform plugin next to the binary so it runs
+# without any environment setup (fixes "no Qt platform plugin" on startup).
+if(WIN32)
+  if(NOT VCPKG_TARGET_TRIPLET)
+    set(VCPKG_TARGET_TRIPLET "x64-windows")
+  endif()
+  add_custom_command(TARGET MutScrShare POST_BUILD
+    COMMAND ${CMAKE_COMMAND}
+      -DCONFIG=$<CONFIG>
+      -DEXE_DIR=$<TARGET_FILE_DIR:MutScrShare>
+      -DVCPKG_INSTALLED=${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/deploy_qt.cmake
+    COMMENT "Deploying Qt/FFmpeg runtime DLLs"
+  )
+endif()
+
+# ---- self test for the Reed-Solomon FEC (std only) ----
+option(BUILD_FEC_SELFTEST "Build FEC self test" OFF)
+if(BUILD_FEC_SELFTEST)
+  add_executable(fec_selftest
+      tests/fec_selftest.cpp
+      src/fec/Gf256.h
+      src/fec/ReedSolomon.h
+      src/fec/ReedSolomon.cpp
+  )
+  target_include_directories(fec_selftest PRIVATE src)
+  if(MSVC)
+    add_compile_definitions(fec_selftest _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+  endif()
+endif()
+
+# ---- end-to-end pipeline self test (capture/encode/decode/multicast) ----
+option(BUILD_PIPELINE_SELFTEST "Build pipeline self test" OFF)
+if(BUILD_PIPELINE_SELFTEST)
+  add_executable(pipeline_selftest
+      tests/pipeline_selftest.cpp
+      src/capture/DxgiScreenCapture.h
+      src/capture/DxgiScreenCapture.cpp
+      src/codec/VideoEncoder.h
+      src/codec/VideoEncoder.cpp
+      src/codec/VideoDecoder.h
+      src/codec/VideoDecoder.cpp
+      src/codec/AnnexB.h
+      src/common/ffheaders.h
+      src/common/ThreadQueue.h
+      src/fec/Gf256.h
+      src/fec/ReedSolomon.h
+      src/fec/ReedSolomon.cpp
+      src/net/MulticastSender.h
+      src/net/MulticastSender.cpp
+      src/net/MulticastReceiver.h
+      src/net/MulticastReceiver.cpp
+      src/net/ControlChannel.h
+      src/net/ControlChannel.cpp
+      src/protocol/Packet.h
+      src/protocol/Packet.cpp
+  )
+  target_include_directories(pipeline_selftest PRIVATE src)
+  target_include_directories(pipeline_selftest PRIVATE ${FFMPEG_INCLUDE_DIRS})
+  target_link_libraries(pipeline_selftest PRIVATE
+      Qt6::Core Qt6::Network Qt6::Gui
+      ${FFMPEG_LIBRARIES}
+      d3d11
+      dxgi
+  )
+endif()
+
+# ---- headless server+client stress test (reproduces runtime issues) ----
+option(BUILD_HEADLESS_AUTOTEST "Build headless auto test" OFF)
+option(BUILD_HEADLESS_ASAN "Enable AddressSanitizer on headless auto test" OFF)
+if(BUILD_HEADLESS_AUTOTEST)
+  add_executable(headless_autotest
+      tests/headless_autotest.cpp
+      src/capture/DxgiScreenCapture.h
+      src/capture/DxgiScreenCapture.cpp
+      src/codec/VideoEncoder.h
+      src/codec/VideoEncoder.cpp
+      src/codec/VideoDecoder.h
+      src/codec/VideoDecoder.cpp
+      src/codec/AnnexB.h
+      src/common/ffheaders.h
+      src/common/ThreadQueue.h
+      src/core/FrameTypes.h
+      src/core/ScreenServer.h
+      src/core/ScreenServer.cpp
+      src/core/ScreenClient.h
+      src/core/ScreenClient.cpp
+      src/fec/Gf256.h
+      src/fec/ReedSolomon.h
+      src/fec/ReedSolomon.cpp
+      src/net/MulticastSender.h
+      src/net/MulticastSender.cpp
+      src/net/MulticastReceiver.h
+      src/net/MulticastReceiver.cpp
+      src/net/ControlChannel.h
+      src/net/ControlChannel.cpp
+      src/protocol/Packet.h
+      src/protocol/Packet.cpp
+  )
+  target_include_directories(headless_autotest PRIVATE src)
+  target_include_directories(headless_autotest PRIVATE ${FFMPEG_INCLUDE_DIRS})
+  set_target_properties(headless_autotest PROPERTIES AUTOMOC ON)
+  target_link_libraries(headless_autotest PRIVATE
+      Qt6::Core Qt6::Network Qt6::Gui
+      ${FFMPEG_LIBRARIES}
+      d3d11
+      dxgi
+  )
+  if(MSVC)
+    target_link_options(headless_autotest PRIVATE /MAP /DYNAMICBASE:NO)
+  endif()
+  if(BUILD_HEADLESS_ASAN)
+    # AddressSanitizer only for the Debug config (RelWithDebInfo needs the
+    # release runtime for meaningful performance numbers).
+    target_compile_options(headless_autotest PRIVATE $<$<CONFIG:Debug>:/fsanitize=address>)
+    target_link_options(headless_autotest PRIVATE $<$<CONFIG:Debug>:/INCREMENTAL:NO>)
+  endif()
+endif()
+
+# ---- deterministic reassembly + FEC + decode test (no network) ----
+option(BUILD_REASSEMBLY_TEST "Build reassembly test" OFF)
+if(BUILD_REASSEMBLY_TEST)
+  add_executable(reassembly_test
+      tests/reassembly_test.cpp
+      src/codec/VideoEncoder.h
+      src/codec/VideoEncoder.cpp
+      src/codec/VideoDecoder.h
+      src/codec/VideoDecoder.cpp
+      src/codec/AnnexB.h
+      src/common/ffheaders.h
+      src/common/ThreadQueue.h
+      src/fec/Gf256.h
+      src/fec/ReedSolomon.h
+      src/fec/ReedSolomon.cpp
+      src/net/MulticastSender.h
+      src/net/MulticastSender.cpp
+      src/net/MulticastReceiver.h
+      src/net/MulticastReceiver.cpp
+      src/net/ControlChannel.h
+      src/net/ControlChannel.cpp
+      src/protocol/Packet.h
+      src/protocol/Packet.cpp
+  )
+  target_include_directories(reassembly_test PRIVATE src)
+  target_include_directories(reassembly_test PRIVATE ${FFMPEG_INCLUDE_DIRS})
+  target_link_libraries(reassembly_test PRIVATE
+      Qt6::Core Qt6::Network Qt6::Gui
+      ${FFMPEG_LIBRARIES}
+      d3d11
+      dxgi
+  )
+endif()
+
+# ---- capture timing probe ----
+option(BUILD_CAPTURE_TIMING "Build capture timing probe" OFF)
+if(BUILD_CAPTURE_TIMING)
+  add_executable(capture_timing
+      tests/capture_timing.cpp
+      src/capture/DxgiScreenCapture.h
+      src/capture/DxgiScreenCapture.cpp
+  )
+  target_include_directories(capture_timing PRIVATE src)
+  target_link_libraries(capture_timing PRIVATE Qt6::Core Qt6::Gui d3d11 dxgi)
+
+  add_executable(cursor_test
+      tests/cursor_test.cpp
+      src/capture/DxgiScreenCapture.h
+      src/capture/DxgiScreenCapture.cpp
+  )
+  target_include_directories(cursor_test PRIVATE src)
+  target_link_libraries(cursor_test PRIVATE Qt6::Core Qt6::Gui d3d11 dxgi)
+endif()
+

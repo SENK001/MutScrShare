@@ -1,0 +1,16 @@
+# ---- build output ----
+build/
+out/
+cmake-build-*/
+
+# ---- IDE / editor ----
+.vs/
+.vscode/
+*.user
+*.suo
+*.VC.db
+# machine-specific preset overrides (do not commit)
+CMakeUserPresets.json
+
+# ---- misc ----
+*.log

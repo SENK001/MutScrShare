@@ -1,0 +1,314 @@
+#include "core/ScreenServer.h"
+#include "capture/DxgiScreenCapture.h"
+#include "core/FrameTypes.h"
+#include "common/FpsLog.h"
+#include "net/ControlChannel.h"
+#include "net/MulticastSender.h"
+
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QNetworkInterface>
+#include <QThread>
+
+#include <windows.h>
+#include <timeapi.h>
+#pragma comment(lib, "winmm.lib")
+
+#include <thread>
+
+// ---------------------------------------------------------------- worker thread
+
+class ScreenServer::HostWorker : public QThread {
+public:
+    HostWorker(ScreenServer* owner, ServerSettings s) : owner_(owner), settings_(std::move(s)) {}
+
+    void requestStop() { stop_.store(true); }
+
+protected:
+    void run() override {
+        owner_->outW_.store(0);
+        owner_->outH_.store(0);
+
+        DxgiScreenCapture capture;
+        VideoEncoder      encoder;
+        MulticastSender   sender;
+
+        QString err;
+        if (!capture.openByDeviceName(settings_.monitorDeviceName, &err)) {
+            notify("捕获设备打开失败: " + err);
+            finish(1);
+            return;
+        }
+        const int srcW = capture.width();
+        const int srcH = capture.height();
+        capture.setCursorEnabled(settings_.showCursor);
+        owner_->outW_.store(srcW);
+        owner_->outH_.store(srcH);
+
+        notify(QString("已打开屏幕 %1x%2").arg(srcW).arg(srcH));
+
+        EncoderOptions eopt;
+        eopt.width  = srcW;
+        eopt.height = srcH;
+        eopt.maxWidth  = settings_.maxWidth;
+        eopt.maxHeight = settings_.maxHeight;
+        eopt.fps       = settings_.fps;
+        eopt.bitrate   = settings_.bitrate;
+        eopt.keyIntervalSec = settings_.keyIntervalSec;
+        eopt.kind      = settings_.encoder;
+        if (!encoder.open(eopt, &err)) {
+            notify("编码器打开失败: " + err);
+            finish(1);
+            return;
+        }
+        notify(QString("编码器: %1  (%2x%3)")
+                   .arg(encoder.backendName())
+                   .arg(encoder.outWidth())
+                   .arg(encoder.outHeight()));
+
+        if (!sender.init(settings_.group, settings_.port, settings_.interfaceIndex, &err)) {
+            notify("组播发送初始化失败: " + err);
+            finish(1);
+            return;
+        }
+        sender.setFec(settings_.fecK, settings_.fecR);
+        sender.setCodec(encoder.codecId() == AV_CODEC_ID_HEVC ? pkt::kCodecHevc : pkt::kCodecH264);
+        int pacingUs = settings_.pacingUs;
+        if (pacingUs <= 0) {
+            // Auto: space datagrams to match the target bitrate so bursts
+            // (keyframes) do not overflow lossy links.
+            pacingUs = static_cast<int>(
+                1'000'000.0 * pkt::kSymbolSize * 8.0 / qMax<qint64>(1, settings_.bitrate));
+        }
+        sender.setPacingUs(pacingUs);
+        QString ifName = "(默认路由)";
+        if (settings_.interfaceIndex >= 0) {
+            const QNetworkInterface iface =
+                QNetworkInterface::interfaceFromIndex(settings_.interfaceIndex);
+            if (iface.isValid()) ifName = iface.humanReadableName();
+        }
+        notify(QString("组播发送: %1:%2  网卡: %3  FEC k=%4 r=%5  pacing=%6us")
+                   .arg(settings_.group.toString())
+                   .arg(settings_.port)
+                   .arg(ifName)
+                   .arg(settings_.fecK)
+                   .arg(settings_.fecR)
+                   .arg(pacingUs));
+
+        // Unicast control channel for on-demand keyframe requests (port + 1).
+        ControlServer ctrl;
+        if (ctrl.init(settings_.port + 1, &err))
+            notify(QString("控制信道: 监听端口 %1").arg(settings_.port + 1));
+        else
+            notify("控制信道不可用(无按需关键帧): " + err);
+
+        // Main loop: sleep until the next frame tick, then acquire the
+        // accumulated latest desktop frame ONCE (a single GPU readback per
+        // frame) and encode it. Polling AcquireNextFrame in a tight loop would
+        // do one readback per desktop change, which is much slower.
+        const int framePeriodMs = qMax(1, 1000 / qMax(1, settings_.fps));
+        CaptureFrame cache;
+        bool haveCache = false;
+        QElapsedTimer clock;
+        clock.start();
+        qint64 nextTick = clock.elapsed();
+        qint64 lastEncodeLogMs = 0;
+        qint64 lastNewFrameMs = clock.elapsed();
+        qint64 lastNewFrameLogMs = 0;
+        unsigned lastCursorType_ = 0xFFFFFFFF;
+
+        constexpr int kReopenRetryMs = 500;
+        constexpr qint64 kCaptureStallMs = 3000; // reopen duplication if no new frame for this long
+        timeBeginPeriod(1); // 1ms timer resolution so msleep is accurate
+
+        while (!stop_.load()) {
+            ++owner_->loopIterations_;
+
+            // on-demand keyframe requests from clients (loss recovery)
+            ctrl.poll();
+            if (ctrl.takeKeyframeRequest()) {
+                encoder.forceKeyframe();
+                ++owner_->keyframeRequests_;
+            }
+
+            const qint64 now = clock.elapsed();
+            if (now < nextTick) {
+                const qint64 wait = nextTick - now;
+                if (wait > 2) {
+                    // sleep most of the gap, then spin the last ~1ms for accuracy
+                    QThread::msleep(static_cast<unsigned long>(wait - 1));
+                } else {
+                    while (clock.elapsed() < nextTick && !stop_.load()) {
+                        // brief spin for tick accuracy
+                    }
+                }
+                continue;
+            }
+
+            QByteArray bgra;
+            int w = 0, h = 0, pitch = 0;
+            QElapsedTimer capTimer;
+            capTimer.start();
+            auto st = capture.capture(1, bgra, w, h, pitch); // latest accumulated frame
+            fpslog::record("capdur", capTimer.elapsed());
+            fpslog::record("capst", static_cast<long long>(st));
+            if (st == DxgiScreenCapture::Status::NewFrame) {
+                fpslog::record("capfmt", static_cast<long long>(capture.lastFormat()));
+                fpslog::record("capacc", static_cast<long long>(capture.lastAccumulated()));
+                fpslog::record("cursor", (capture.cursorVisible() ? 1 : 0) |
+                                             (capture.cursorShapeValid() ? 2 : 0));
+                if (capture.cursorShapeValid() && capture.cursorType() != lastCursorType_) {
+                    lastCursorType_ = capture.cursorType();
+                    fpslog::record("curtype", capture.cursorType());
+                    notify(QString("光标形状: type=%1 %2x%3 pitch=%4")
+                               .arg(capture.cursorType())
+                               .arg(capture.cursorW())
+                               .arg(capture.cursorH())
+                               .arg(capture.cursorPitch()));
+                }
+                cache.bgra = bgra;
+                cache.width = w;
+                cache.height = h;
+                cache.pitch = pitch;
+                cache.timestampMs = static_cast<uint32_t>(QDateTime::currentMSecsSinceEpoch());
+                haveCache = true;
+                ++owner_->framesCaptured_;
+                const qint64 nfNow = clock.elapsed();
+                if (lastNewFrameLogMs > 0) fpslog::record("capnew", nfNow - lastNewFrameLogMs);
+                lastNewFrameLogMs = nfNow;
+                lastNewFrameMs = nfNow;
+            } else if (st == DxgiScreenCapture::Status::AccessLost) {
+                ++owner_->accessLostRecovers_;
+                notify("桌面会话断开, 尝试重新捕获...");
+                capture.close();
+                if (capture.openByDeviceName(settings_.monitorDeviceName, &err)) {
+                    haveCache = false; // fresh content will come on next frame
+                } else {
+                    notify("重新打开捕获失败: " + err);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(kReopenRetryMs));
+                }
+                nextTick = clock.elapsed() + framePeriodMs;
+                continue;
+            } else if (st == DxgiScreenCapture::Status::Error) {
+                notify("捕获错误: " + capture.lastError());
+                nextTick = clock.elapsed() + kReopenRetryMs;
+                continue;
+            }
+
+            // NoChange: if the duplication has gone quiet for a suspiciously
+            // long time (a stuck duplication produces no AccessLost), reset it
+            // so the stream does not freeze on the last captured frame.
+            if (clock.elapsed() - lastNewFrameMs > kCaptureStallMs) {
+                notify("捕获长时间无更新，重置捕获以恢复");
+                capture.close();
+                if (capture.openByDeviceName(settings_.monitorDeviceName, &err)) {
+                    // keep the cached frame so the stream continues
+                } else {
+                    notify("重置捕获失败: " + err);
+                }
+                lastNewFrameMs = clock.elapsed();
+            }
+
+            if (haveCache) {
+                EncodedFrame ef;
+                QElapsedTimer encTimer;
+                encTimer.start();
+                if (encoder.encodeFrame(reinterpret_cast<const uint8_t*>(cache.bgra.constData()),
+                                        cache.pitch, ef, &err)) {
+                    const qint64 encMs = encTimer.elapsed();
+                    fpslog::record("encdur", encMs);
+                    if (!ef.data.isEmpty()) {
+                        sender.sendFrame(ef.data, cache.timestampMs, ef.keyframe);
+                        ++owner_->framesEncoded_;
+                        if (ef.keyframe) owner_->keyframesProduced_.store(encoder.keyframesProduced());
+                        const qint64 eNow = clock.elapsed();
+                        if (lastEncodeLogMs > 0) fpslog::record("enc", eNow - lastEncodeLogMs);
+                        lastEncodeLogMs = eNow;
+                    } else {
+                        fpslog::record("empty", encTimer.elapsed());
+                    }
+                } else {
+                    notify("编码失败: " + err);
+                }
+                owner_->datagramsSent_.store(sender.datagramsSent());
+                owner_->bytesSent_.store(sender.bytesSent());
+                owner_->sendErrors_.store(sender.sendErrors());
+            }
+            // advance to the next tick; if we fell behind, do not burst catch-up
+            nextTick += framePeriodMs;
+            if (nextTick <= clock.elapsed()) nextTick = clock.elapsed() + framePeriodMs;
+        }
+
+        // stop requested
+        timeEndPeriod(1);
+        sender.close();
+        encoder.close();
+        capture.close();
+        notify("服务端已停止");
+        finish(0);
+    }
+
+private:
+    void notify(const QString& msg) {
+        QMetaObject::invokeMethod(owner_, [owner = owner_, msg] { emit owner->messageLogged(msg); },
+                                  Qt::QueuedConnection);
+    }
+    void finish(int code) {
+        owner_->running_.store(false);
+        QMetaObject::invokeMethod(owner_, [owner = owner_, code] { emit owner->stopped(code); },
+                                  Qt::QueuedConnection);
+    }
+
+    ScreenServer* owner_;
+    ServerSettings settings_;
+    std::atomic<bool> stop_{false};
+};
+
+// ---------------------------------------------------------------- API
+
+ScreenServer::ScreenServer(QObject* parent) : QObject(parent) {}
+ScreenServer::~ScreenServer() { stop(); }
+
+bool ScreenServer::start(const ServerSettings& s, QString* err) {
+    if (running_.load()) return true;
+    if (worker_) { worker_->deleteLater(); worker_ = nullptr; }
+
+    settings_ = s;
+    running_.store(true);
+    framesCaptured_.store(0);
+    framesEncoded_.store(0);
+    datagramsSent_.store(0);
+    bytesSent_.store(0);
+    accessLostRecovers_.store(0);
+
+    worker_ = new HostWorker(this, settings_);
+    worker_->start();
+    return true;
+}
+
+void ScreenServer::stop() {
+    if (worker_) {
+        worker_->requestStop();
+        if (!worker_->wait(4000)) {
+            worker_->terminate();
+            worker_->wait();
+        }
+        worker_->deleteLater();
+        worker_ = nullptr;
+    }
+    running_.store(false);
+}
+
+ScreenServer::Stats ScreenServer::stats() const {
+    Stats st;
+    st.framesCaptured = framesCaptured_.load();
+    st.framesEncoded  = framesEncoded_.load();
+    st.loopIterations = loopIterations_.load();
+    st.datagramsSent  = datagramsSent_.load();
+    st.bytesSent      = bytesSent_.load();
+    st.sendErrors     = sendErrors_.load();
+    st.keyframeRequests = keyframeRequests_.load();
+    st.keyframesProduced = keyframesProduced_.load();
+    st.accessLostRecovers = accessLostRecovers_.load();
+    return st;
+}
