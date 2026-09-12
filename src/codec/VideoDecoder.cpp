@@ -101,7 +101,7 @@ VideoDecoder::Result VideoDecoder::decode(const QByteArray& au) {
         static const bool dbg = [] { const char* v = getenv("AUTOTEST_DEBUG"); return v && *v; }();
         if (dbg) {
             fprintf(stderr, "[dec] send_packet err %d (%s) au=%d bytes:",
-                    sr, avErr2(sr).toStdString().c_str(), au.size());
+                    sr, avErr2(sr).toStdString().c_str(), static_cast<int>(au.size()));
             for (int k = 0; k < au.size() && k < 16; ++k)
                 fprintf(stderr, " %02x", (unsigned char)au.at(k));
             fprintf(stderr, "\n");
@@ -171,7 +171,7 @@ VideoDecoder::Result VideoDecoder::decode(const QByteArray& au) {
         }
         if (swsRgb_) {
             uint8_t* dst[1] = {img.bits()};
-            int dstStride[1] = {img.bytesPerLine()};
+            int dstStride[1] = {static_cast<int>(img.bytesPerLine())};
             sws_scale(swsRgb_, sw->data, sw->linesize, 0, h, dst, dstStride);
         }
 

@@ -191,7 +191,7 @@ int main(int argc, char* argv[]) {
             std::vector<QByteArray> dgs;
             sender.buildFrameDatagrams(aus[i], static_cast<uint32_t>(i * 33), isKey[i], dgs);
             for (size_t j = 0; j < dgs.size(); ++j) {
-                if ((rng() % 100) < lossPct) continue; // ~30% random loss
+                if ((rng() % 100u) < static_cast<unsigned>(lossPct)) continue; // ~30% random loss
                 recv.injectDatagram(dgs[j], q);
             }
         }
@@ -215,7 +215,7 @@ int main(int argc, char* argv[]) {
             MulticastSender s4; s4.setFec(16, 4);
             s4.buildFrameDatagrams(aus[i], 0, isKey[i], dgs);
             for (size_t j = 0; j < dgs.size(); ++j) {
-                if ((rng2() % 100) < lossPct) continue;
+                if ((rng2() % 100u) < static_cast<unsigned>(lossPct)) continue;
                 recv4.injectDatagram(dgs[j], q4);
             }
         }

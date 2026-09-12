@@ -76,7 +76,7 @@ static QByteArray extractSpsPps(const QByteArray& au, AVCodecID codecId) {
         }
     }
     if (dbg && codecId == AV_CODEC_ID_HEVC && !out.isEmpty())
-        fprintf(stderr, "[enc] cached HEVC params %d bytes\n", out.size());
+        fprintf(stderr, "[enc] cached HEVC params %d bytes\n", static_cast<int>(out.size()));
     return out;
 }
 
