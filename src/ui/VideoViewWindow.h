@@ -23,10 +23,15 @@ protected:
     void closeEvent(QCloseEvent*) override;
     void resizeEvent(QResizeEvent*) override;
     void showEvent(QShowEvent*) override;
+    void contextMenuEvent(QContextMenuEvent*) override;
+    void mouseDoubleClickEvent(QMouseEvent*) override;
 
 private:
     void rescaleToWindow();
     void drawLatencyOverlay(QPainter& p);
+    void applyTopmost();
+    void setAlwaysOnTop(bool on);
+    void setFullScreenMode(bool on);
 
     QImage   lastImage_;
     QPixmap  frameScaled_;   // pre-scaled to the window size (physical pixels)
@@ -38,5 +43,6 @@ private:
     int       scrollOffset_ = 0; // marquee offset for latency > 3 digits
     QImage    iconCache_;        // latency bars, rendered on the physical pixel grid
     int       iconCacheKey_ = -1;
-    bool      displayAffinitySet_ = false;
+    bool      alwaysOnTop_ = false;
+    bool      displayAffinityLogged_ = false;
 };

@@ -16,8 +16,11 @@
 #include "common/FpsLog.h"
 
 #include <QCloseEvent>
+#include <QContextMenuEvent>
 #include <QFontMetrics>
 #include <QGuiApplication>
+#include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QResizeEvent>
 #include <QScreen>
@@ -114,16 +117,75 @@ void VideoViewWindow::resizeEvent(QResizeEvent* e) {
 // included). It still renders normally on the monitor, but when the desktop is
 // shared it is not part of the captured image, so the viewer never mirrors
 // itself when the viewer and the shared screen are on the same machine.
+// Re-applied on every show: toggling window flags recreates the native window.
 void VideoViewWindow::showEvent(QShowEvent* e) {
     QWidget::showEvent(e);
 #ifdef _WIN32
-    if (displayAffinitySet_) return;
-    displayAffinitySet_ = true;
-    if (SetWindowDisplayAffinity(reinterpret_cast<HWND>(winId()), WDA_EXCLUDEFROMCAPTURE))
-        fpslog::record("wda", 1);
-    else
-        fpslog::record("wda", -int(GetLastError()));
+    const bool ok =
+        SetWindowDisplayAffinity(reinterpret_cast<HWND>(winId()), WDA_EXCLUDEFROMCAPTURE);
+    if (!displayAffinityLogged_) {
+        displayAffinityLogged_ = true;
+        fpslog::record("wda", ok ? 1 : -int(GetLastError()));
+    }
+    applyTopmost();
 #endif
+}
+
+void VideoViewWindow::contextMenuEvent(QContextMenuEvent* e) {
+    QMenu menu(this);
+    // The window's own stylesheet is inherited by the menu, which leaves the
+    // hovered item unreadable (highlight text turned white on the light menu).
+    // Give the menu explicit colours: text keeps its colour, only the
+    // background changes on hover.
+    menu.setStyleSheet(
+        "QMenu { background-color: #eeeeee; color: #202020; }"
+        "QMenu::item { padding: 4px 24px 4px 24px; }"
+        "QMenu::item:selected { background-color: #cfe3ff; color: #202020; }");
+
+    QAction* onTopAct = menu.addAction("窗口顶置");
+    onTopAct->setCheckable(true);
+    onTopAct->setChecked(alwaysOnTop_);
+    QAction* fullAct = menu.addAction("全屏");
+    fullAct->setCheckable(true);
+    fullAct->setChecked(isFullScreen());
+
+    QAction* chosen = menu.exec(e->globalPos());
+    if (chosen == onTopAct)
+        setAlwaysOnTop(!alwaysOnTop_);
+    else if (chosen == fullAct)
+        setFullScreenMode(!isFullScreen());
+}
+
+void VideoViewWindow::mouseDoubleClickEvent(QMouseEvent* e) {
+    if (e->button() == Qt::LeftButton) setFullScreenMode(!isFullScreen());
+    QWidget::mouseDoubleClickEvent(e);
+}
+
+void VideoViewWindow::setFullScreenMode(bool on) {
+    if (on == isFullScreen()) return;
+    fpslog::record("fullscreen", on ? 1 : 0);
+    if (on) showFullScreen();
+    else showNormal();
+    applyTopmost(); // Qt re-shows the window; keep it above if requested
+}
+
+// Toggle always-on-top with SetWindowPos instead of Qt's setWindowFlag():
+// the latter destroys and recreates the native window, which drops the
+// WDA_EXCLUDEFROMCAPTURE exclusion. The capture path then sees the viewer
+// window (and its own black output), turning the shared desktop black.
+void VideoViewWindow::applyTopmost() {
+#ifdef _WIN32
+    ::SetWindowPos(reinterpret_cast<HWND>(winId()),
+                   alwaysOnTop_ ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+#endif
+}
+
+void VideoViewWindow::setAlwaysOnTop(bool on) {
+    if (alwaysOnTop_ == on) return;
+    alwaysOnTop_ = on;
+    fpslog::record("ontop", on ? 1 : 0);
+    applyTopmost();
 }
 
 void VideoViewWindow::setFps(qint64 fpsX10) {
