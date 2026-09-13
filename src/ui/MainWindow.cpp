@@ -24,22 +24,25 @@
 
 namespace {
 
-// Encoder combo entries map directly onto EncoderKind by index.
-struct EncComboEntry {
-    QString label;
-    EncoderKind kind;
-};
-const std::vector<EncComboEntry>& encoderChoices() {
-    static const std::vector<EncComboEntry> v = {
-        {"自动 (硬件优先)", EncoderKind::Auto},
-        {"AMF (AMD)", EncoderKind::Amf},
-        {"MediaFoundation", EncoderKind::MediaFoundation},
-        {"QSV (Intel)", EncoderKind::Qsv},
-        {"NVENC (NVIDIA)", EncoderKind::Nvenc},
-        {"SVT-AV1 (软件, 屏幕内容)", EncoderKind::SvtAv1},
-        {"libx264 (软件)", EncoderKind::X264},
-    };
-    return v;
+// Encoder combo entries are built at runtime from the encoders this machine
+// actually supports (verified by opening each one), so hardware-specific
+// encoders are never offered on machines without that hardware.
+QString encoderLabel(EncoderKind k) {
+    switch (k) {
+        case EncoderKind::Amf: return "AMF (AMD)";
+        case EncoderKind::MediaFoundation: return "MediaFoundation";
+        case EncoderKind::Qsv: return "QSV (Intel)";
+        case EncoderKind::Nvenc: return "NVENC (NVIDIA)";
+        case EncoderKind::SvtAv1: return "SVT-AV1 (软件, 屏幕内容)";
+        case EncoderKind::X264: return "libx264 (软件)";
+        case EncoderKind::Auto: break;
+    }
+    return "自动 (硬件优先)";
+}
+
+bool isHardwareKind(EncoderKind k) {
+    return k == EncoderKind::Amf || k == EncoderKind::Nvenc || k == EncoderKind::Qsv ||
+           k == EncoderKind::MediaFoundation;
 }
 
 } // namespace
@@ -70,7 +73,25 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* encRow = new QHBoxLayout;
     encRow->addWidget(new QLabel("编码器:"));
     encoderCombo_ = new QComboBox;
-    for (const auto& e : encoderChoices()) encoderCombo_->addItem(e.label);
+    {
+        // Only offer encoders this machine can actually run; the default stays
+        // "Auto" but shows which encoder it will resolve to.
+        const auto& avail = VideoEncoder::availableBackends();
+        QString resolved;
+        for (const auto& a : avail) {
+            if (isHardwareKind(a.kind)) {
+                resolved = encoderLabel(a.kind);
+                break;
+            }
+        }
+        if (resolved.isEmpty() && !avail.isEmpty()) resolved = encoderLabel(avail.first().kind);
+
+        QString autoLabel = "自动 (硬件优先)";
+        if (!resolved.isEmpty()) autoLabel += QString(" → %1").arg(resolved);
+        encoderCombo_->addItem(autoLabel, static_cast<int>(EncoderKind::Auto));
+        for (const auto& a : avail)
+            encoderCombo_->addItem(encoderLabel(a.kind), static_cast<int>(a.kind));
+    }
     encRow->addWidget(encoderCombo_, 1);
     shareL->addLayout(encRow);
 
@@ -209,8 +230,7 @@ void MainWindow::onServerToggle() {
 
     ServerSettings s;
     s.monitorDeviceName = monitors_[monitorCombo_->currentIndex()].name;
-    const auto& ch = encoderChoices()[encoderCombo_->currentIndex()];
-    s.encoder = ch.kind;
+    s.encoder = static_cast<EncoderKind>(encoderCombo_->currentData().toInt());
     s.fps = fpsSpin_->value();
     s.bitrate = mbpsSpin_->value() * 1000000LL;
     s.group = QHostAddress(groupEdit_->text().trimmed());
@@ -225,7 +245,8 @@ void MainWindow::onServerToggle() {
         return;
     }
     log(QString("服务端启动: %1 (%2), %3fps, %4 Mbps, FEC k=16 r=4")
-            .arg(ch.label).arg(monitors_[monitorCombo_->currentIndex()].friendlyName)
+            .arg(encoderCombo_->currentText())
+            .arg(monitors_[monitorCombo_->currentIndex()].friendlyName)
             .arg(s.fps).arg(mbpsSpin_->value()));
 }
 

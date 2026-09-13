@@ -103,6 +103,12 @@ void VideoEncoder::applyEncoderTuning(AVCodecContext* ctx, const char* name) {
         av_opt_set(ctx->priv_data, "preset", "veryfast", 0);
     } else if (strstr(n, "mf")) {
         av_opt_set(ctx->priv_data, "scenario", "display_remoting", 0);
+    } else if (strstr(n, "x264")) {
+        // Software fallback: without this it runs at the default preset
+        // (medium, frame-lookahead) and cannot keep up with 1080p real time.
+        av_opt_set(ctx->priv_data, "preset", "veryfast", 0);
+        av_opt_set(ctx->priv_data, "tune", "zerolatency", 0);
+        av_opt_set(ctx->priv_data, "rc", "cbr", 0);
     } else if (strstr(n, "svtav1")) {
         // Low-latency screen-content configuration. svtav1-params takes the
         // SVT-AV1 configuration keys and is applied after the wrapper's own
@@ -132,6 +138,38 @@ QStringList VideoEncoder::availableBackendNames() {
             names << QString::fromLatin1(b.name);
     }
     return names;
+}
+
+const QVector<VideoEncoder::AvailableBackend>& VideoEncoder::availableBackends() {
+    // Probing opens each encoder once, which is the only reliable way to know
+    // whether the *machine* supports it (a compiled-in nvenc/qsv/amf encoder is
+    // useless without the matching hardware). Cached: callers use it for UI
+    // setup, not on a hot path.
+    static const QVector<AvailableBackend> list = [] {
+        QVector<AvailableBackend> out;
+        const EncoderKind order[] = {EncoderKind::Amf,  EncoderKind::Nvenc,
+                                     EncoderKind::Qsv,  EncoderKind::MediaFoundation,
+                                     EncoderKind::X264, EncoderKind::SvtAv1};
+        for (EncoderKind kind : order) {
+            EncoderOptions opt;
+            opt.width = 320;
+            opt.height = 180;
+            opt.maxWidth = 320;
+            opt.maxHeight = 180;
+            opt.fps = 30;
+            opt.bitrate = 1'000'000;
+            opt.keyIntervalSec = 1;
+            opt.kind = kind;
+            VideoEncoder probe;
+            QString err;
+            if (probe.open(opt, &err) && probe.isOpen()) {
+                out.push_back({kind, probe.backendName()});
+                probe.close();
+            }
+        }
+        return out;
+    }();
+    return list;
 }
 
 QString VideoEncoder::kindName(EncoderKind k) {
@@ -208,19 +246,23 @@ bool VideoEncoder::open(const EncoderOptions& opt, QString* err) {
     };
 
     if (opt.kind == EncoderKind::Auto) {
-        // Prefer hardware wrappers that work without extra D3D11 interop
-        // (HEVC entries come first, then H.264).
+        // Hardware first: the AMF wrapper (software frames, hardware encode)
+        // then the NVENC/QSV/MediaFoundation backends.
         for (const auto& b : kSwBackends) {
-            if (b.kind == EncoderKind::X264) continue; // software fallback stays last
+            if (b.kind != EncoderKind::Amf) continue;
             if (trySwByName(b)) { ok = true; break; }
         }
         if (!ok) {
             for (const auto& b : kBackends)
                 if (tryHwByName(b)) { ok = true; break; }
         }
+        // Software fallbacks only when no hardware encoder is usable; the
+        // order follows the backend table (SVT-AV1 before libx264).
         if (!ok) {
-            for (const auto& b : kSwBackends)
-                if (b.kind == EncoderKind::X264 && trySwByName(b)) { ok = true; break; }
+            for (const auto& b : kSwBackends) {
+                if (b.kind != EncoderKind::SvtAv1 && b.kind != EncoderKind::X264) continue;
+                if (trySwByName(b)) { ok = true; break; }
+            }
         }
     } else {
         // explicit kind: try every backend of that kind (HEVC first)

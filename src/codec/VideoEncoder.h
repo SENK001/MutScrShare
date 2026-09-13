@@ -2,6 +2,7 @@
 #include <QByteArray>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 #include <atomic>
 #include <cstdint>
 
@@ -51,6 +52,15 @@ public:
     // Kind -> human name
     static QString kindName(EncoderKind k);
     static EncoderKind kindFromName(const QString& n);
+
+    // Encoders that actually work on this machine (hardware presence, not just
+    // whether they were compiled into ffmpeg), hardware first. Probed once per
+    // process by opening each backend with a tiny config, then cached.
+    struct AvailableBackend {
+        EncoderKind kind;
+        QString     backend; // ffmpeg encoder name, e.g. "hevc_amf"
+    };
+    static const QVector<AvailableBackend>& availableBackends();
 
     bool open(const EncoderOptions& opt, QString* err = nullptr);
     void close();

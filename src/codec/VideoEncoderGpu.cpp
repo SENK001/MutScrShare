@@ -74,6 +74,14 @@ bool VideoEncoder::openGpu(const EncoderOptions& opt, ID3D11Device* device, QStr
 }
 
 bool VideoEncoder::openGpuEncoder(const EncoderOptions& opt, QString* err) {
+    // Zero copy is an AMF-specific path. Any other choice (software encoders,
+    // NVENC, QSV, ...) must go through the normal open() so the user's encoder
+    // selection is honoured instead of being silently overridden by AMF.
+    if (opt.kind != EncoderKind::Auto && opt.kind != EncoderKind::Amf) {
+        if (err) *err = "该编码器不支持 GPU 零拷贝";
+        return false;
+    }
+
     // Prefer AMF (the hardware encoder this machine has); otherwise give up and
     // let the caller use the CPU path.
     const char* name = nullptr;

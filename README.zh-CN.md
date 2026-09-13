@@ -5,14 +5,16 @@ Windows 局域网低延迟屏幕共享：**DXGI Desktop Duplication** 采集 →
 
 **English: [README.md](README.md)**
 
+文档：[GPU 零拷贝设计与移植指南](docs/GPU-ZEROCOPY.md) · [TODO / 路线图](docs/TODO.md)
+
 ## 功能
 
 - **采集** —— DXGI Desktop Duplication，可选显示器，鼠标指针直接合成进画面。
 - **编码器** —— 优先硬件：AMD AMF（H.264/HEVC）、NVIDIA NVENC、Intel QSV、
-  MediaFoundation；软件：SVT-AV1（实时模式 + 屏幕内容模式）。每个包携带
-  H.264 / HEVC / AV1 标识，观看端自动选择对应解码器（可用时走 D3D11VA 硬解）。
-- **GPU 零拷贝** —— 桌面纹理经 D3D11 VideoProcessor 转成 NV12 后直接在 GPU 上
-  编码；任一环节不支持时自动回退到 CPU 路径。
+  MediaFoundation；软件：libx264 与 SVT-AV1（实时模式 + 屏幕内容模式）。每个包
+  携带 H.264 / HEVC / AV1 标识，观看端自动选择对应解码器（可用时走 D3D11VA 硬解）。
+- **GPU 零拷贝** —— 使用 AMF 编码时，桌面纹理经 D3D11 VideoProcessor 转成 NV12
+  后直接在 GPU 上编码；选择其它编码器走经典 CPU 路径，GPU 初始化失败也会自动回退。
 - **传输** —— UDP 组播 + Reed-Solomon FEC（默认 `k=16 r=4`），按码率自动限制
   发包节奏以抗突发丢包，另有单播控制信道让客户端在丢包后按需请求关键帧。
 - **观看窗口** —— 等比缩放（最大 1:1，不放大），右键菜单（窗口顶置 / 全屏），
@@ -28,11 +30,12 @@ Windows 局域网低延迟屏幕共享：**DXGI Desktop Duplication** 采集 →
 - vcpkg 并设置 `VCPKG_ROOT` 指向其目录，提供 Qt 6（Widgets、Network）与 FFmpeg：
 
 ```powershell
-vcpkg install "ffmpeg[nvcodec,amf,qsv,svt-av1,dav1d]:x64-windows" --recurse
+vcpkg install "ffmpeg[nvcodec,amf,qsv,svt-av1,dav1d,x264]:x64-windows" --recurse
 vcpkg install qtbase:x64-windows
 ```
 
-FFmpeg 的特性不能少装：没有 `amf` 就没有 AMF 编码，没有 `svt-av1` 就没有 AV1。
+FFmpeg 的特性不能少装：没有 `amf` 就没有 AMF 编码，没有 `svt-av1` 就没有 AV1，
+没有 `x264` 就没有软件 H.264。注意启用 `x264` 会让 FFmpeg 构建变为 GPL。
 
 ## 构建
 

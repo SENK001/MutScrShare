@@ -6,17 +6,21 @@ transport → decode → **Qt** viewer.
 
 **中文文档: [README.zh-CN.md](README.zh-CN.md)**
 
+Docs: [GPU zero-copy design & porting guide](docs/GPU-ZEROCOPY.md) ·
+[TODO / roadmap](docs/TODO.md)
+
 ## Features
 
 - **Capture** — DXGI Desktop Duplication, per-monitor selection, hardware cursor
   composited into the frame.
 - **Encoders** — hardware first: AMD AMF (H.264/HEVC), NVIDIA NVENC, Intel QSV,
-  MediaFoundation; software: SVT-AV1 (real-time + screen-content mode).
-  H.264 / HEVC / AV1 are signalled per packet and the viewer picks the matching
-  decoder (D3D11VA hardware decode when available).
-- **GPU zero-copy** — the desktop texture is converted to NV12 by a D3D11 video
-  processor and encoded straight off the GPU; automatic fallback to the classic
-  CPU path on any unsupported step.
+  MediaFoundation; software: libx264 and SVT-AV1 (real-time + screen-content
+  mode). H.264 / HEVC / AV1 are signalled per packet and the viewer picks the
+  matching decoder (D3D11VA hardware decode when available).
+- **GPU zero-copy** — for the AMF encoder the desktop texture is converted to
+  NV12 by a D3D11 video processor and encoded straight off the GPU; every other
+  encoder choice runs the classic CPU path, and a failed GPU setup falls back to
+  it automatically.
 - **Transport** — UDP multicast with Reed-Solomon FEC (`k=16 r=4` by default),
   datagram pacing against burst loss, and a unicast control channel so clients
   can request an on-demand keyframe after loss.
@@ -35,12 +39,13 @@ transport → decode → **Qt** viewer.
   Network) and FFmpeg:
 
 ```powershell
-vcpkg install "ffmpeg[nvcodec,amf,qsv,svt-av1,dav1d]:x64-windows" --recurse
+vcpkg install "ffmpeg[nvcodec,amf,qsv,svt-av1,dav1d,x264]:x64-windows" --recurse
 vcpkg install qtbase:x64-windows
 ```
 
 Dropping the FFmpeg features removes the corresponding encoders/decoders from the
-build (no AMF without `amf`, no AV1 without `svt-av1`).
+build (no AMF without `amf`, no AV1 without `svt-av1`, no software H.264 without
+`x264`). Note that `x264` switches the FFmpeg build to GPL.
 
 ## Build
 

@@ -59,10 +59,13 @@ protected:
         eopt.kind      = settings_.encoder;
 
         // GPU zero copy first: the desktop texture is converted to NV12 by a
-        // D3D11 video processor and encoded straight off the GPU. Falls back to
-        // the classic CPU path whenever anything is unsupported.
+        // D3D11 video processor and encoded straight off the GPU. It only exists
+        // for the AMF hardware encoder, so an explicit software encoder choice
+        // goes straight to the CPU path. Falls back to CPU on any failure.
+        const bool gpuEligible = settings_.encoder == EncoderKind::Auto ||
+                                 settings_.encoder == EncoderKind::Amf;
         bool gpuPath = false;
-        if (settings_.gpuZeroCopy) {
+        if (settings_.gpuZeroCopy && gpuEligible) {
             QString gpuErr;
             if (capture.setGpuMode(true) && encoder.openGpu(eopt, capture.device(), &gpuErr)) {
                 gpuPath = true;
