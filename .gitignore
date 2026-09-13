@@ -14,3 +14,6 @@ CMakeUserPresets.json
 
 # ---- misc ----
 *.log
+
+# ---- local agent instructions ----
+AGENTS.md
