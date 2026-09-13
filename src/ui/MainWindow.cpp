@@ -36,6 +36,7 @@ const std::vector<EncComboEntry>& encoderChoices() {
         {"MediaFoundation", EncoderKind::MediaFoundation},
         {"QSV (Intel)", EncoderKind::Qsv},
         {"NVENC (NVIDIA)", EncoderKind::Nvenc},
+        {"SVT-AV1 (软件, 屏幕内容)", EncoderKind::SvtAv1},
         {"libx264 (软件)", EncoderKind::X264},
     };
     return v;

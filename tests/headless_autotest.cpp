@@ -56,7 +56,53 @@ static int crtReportHook(int type, char* msg, int* retVal) {
     return 1;
 }
 
+// An access violation terminates the process silently otherwise; walk the
+// stack from the exception context so the crashing frame is visible.
+static LONG WINAPI crashHandler(EXCEPTION_POINTERS* ep) {
+    std::fprintf(stderr, "[crash] code=0x%08lX addr=%p\n",
+                 (unsigned long)ep->ExceptionRecord->ExceptionCode,
+                 (void*)ep->ExceptionRecord->ExceptionAddress);
+    HANDLE proc = GetCurrentProcess();
+    HANDLE thread = GetCurrentThread();
+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
+    char mod[MAX_PATH] = {0};
+    GetModuleFileNameA(NULL, mod, MAX_PATH);
+    char* slash = strrchr(mod, '\\');
+    if (slash) *slash = 0;
+    SymInitialize(proc, mod, TRUE);
+
+    CONTEXT ctx = *ep->ContextRecord;
+    STACKFRAME64 sf{};
+    sf.AddrPC.Offset = ctx.Rip;
+    sf.AddrPC.Mode = AddrModeFlat;
+    sf.AddrFrame.Offset = ctx.Rbp;
+    sf.AddrFrame.Mode = AddrModeFlat;
+    sf.AddrStack.Offset = ctx.Rsp;
+    sf.AddrStack.Mode = AddrModeFlat;
+
+    SYMBOL_INFO* sym = (SYMBOL_INFO*)std::calloc(sizeof(SYMBOL_INFO) + 512, 1);
+    sym->MaxNameLen = 511;
+    sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+    std::fprintf(stderr, "=== stack ===\n");
+    for (int i = 0; i < 40; ++i) {
+        if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, proc, thread, &sf, &ctx, nullptr,
+                         SymFunctionTableAccess64, SymGetModuleBase64, nullptr))
+            break;
+        if (!sf.AddrPC.Offset) break;
+        DWORD64 disp = 0;
+        if (SymFromAddr(proc, sf.AddrPC.Offset, &disp, sym))
+            std::fprintf(stderr, "  #%02d %s +0x%llx\n", i, sym->Name,
+                         (unsigned long long)disp);
+        else
+            std::fprintf(stderr, "  #%02d 0x%llx\n", i, (unsigned long long)sf.AddrPC.Offset);
+    }
+    std::free(sym);
+    std::fflush(stderr);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 int main(int argc, char* argv[]) {
+    SetUnhandledExceptionFilter(crashHandler);
     _CrtSetReportHook(crtReportHook);
     _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_CHECK_ALWAYS_DF);
 
@@ -107,9 +153,12 @@ int main(int argc, char* argv[]) {
     if (!brEnv.isEmpty()) ss.bitrate = brEnv.toLongLong() * 1000000LL;
     if (encEnv == "x264") ss.encoder = EncoderKind::X264;
     else if (encEnv == "amf") ss.encoder = EncoderKind::Amf;
+    else if (encEnv == "svtav1" || encEnv == "av1") ss.encoder = EncoderKind::SvtAv1;
 
     ss.interfaceIndex = ifIdx;
     ss.pacingUs = pacingUs;
+    if (qgetenv("AUTOTEST_NOGPU") == "1") ss.gpuZeroCopy = false;
+    if (qgetenv("AUTOTEST_NOCURSOR") == "1") ss.showCursor = false;
 
     ClientSettings cs;
     cs.interfaceIndex = ifIdx;

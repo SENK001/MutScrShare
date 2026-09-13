@@ -1,4 +1,5 @@
 #include "core/ScreenClient.h"
+#include "codec/CodecMap.h"
 #include "codec/VideoDecoder.h"
 #include "common/FpsLog.h"
 #include "net/ControlChannel.h"
@@ -124,8 +125,9 @@ protected:
             if (noDecode) continue;
 
             // Open the decoder on the first frame, matching the stream codec.
-            if (!decOpen || decCodec != (rf.codec == pkt::kCodecHevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264)) {
-                decCodec = (rf.codec == pkt::kCodecHevc) ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264;
+            const AVCodecID frameCodec = codecIdFromPacketByte(rf.codec);
+            if (!decOpen || decCodec != frameCodec) {
+                decCodec = frameCodec;
                 if (!dec.open(decCodec, &err, hwDecode_)) {
                     notify("解码器打开失败: " + err);
                     finish(1);
@@ -135,7 +137,7 @@ protected:
                 owner_->decodeBackend_ = dec.hwBackend().toStdString();
                 notify(QString("解码器: %1 (%2)")
                            .arg(dec.hwBackend())
-                           .arg(decCodec == AV_CODEC_ID_HEVC ? "HEVC" : "H.264"));
+                           .arg(codecName(decCodec)));
             }
 
             auto res = dec.decode(rf.au);

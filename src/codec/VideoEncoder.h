@@ -5,7 +5,12 @@
 #include <atomic>
 #include <cstdint>
 
+#include <d3d11.h>
+#include <wrl/client.h>
+
 #include "common/ffheaders.h"
+
+using Microsoft::WRL::ComPtr;
 
 enum class EncoderKind {
     Auto,
@@ -14,6 +19,7 @@ enum class EncoderKind {
     Qsv,          // Intel QSV    (h264_qsv,   QSV/D3D11)
     Nvenc,        // NVIDIA       (h264_nvenc, CUDA)
     X264,         // software fallback
+    SvtAv1,       // software AV1 (libsvtav1, screen content mode)
 };
 
 struct EncoderOptions {
@@ -49,6 +55,13 @@ public:
     bool open(const EncoderOptions& opt, QString* err = nullptr);
     void close();
 
+    // GPU zero-copy: encode straight from a BGRA D3D11 texture that lives on
+    // `device` (the capture device). Falls back to false when the platform
+    // combination is unsupported; callers then use the CPU path.
+    bool openGpu(const EncoderOptions& opt, ID3D11Device* device, QString* err = nullptr);
+    bool encodeTexture(ID3D11Texture2D* bgra, EncodedFrame& out, QString* err = nullptr);
+    bool gpuActive() const { return gpuActive_; }
+
     // Source is BGRA, srcLinesize bytes per row. Appends at most one encoded
     // access unit into `out` (may be empty when the encoder buffers the frame).
     bool encodeFrame(const uint8_t* bgra, int srcLinesize, EncodedFrame& out, QString* err = nullptr);
@@ -83,6 +96,8 @@ private:
     bool tryOpenSoftwareByName(const char* name, AVPixelFormat pixFmt, EncoderKind kind,
                                AVCodecID codecId, const EncoderOptions& opt, QString* err);
     bool finishSoftwareFrameEncode(EncodedFrame& out, QString* err);
+    bool drainPacket(EncodedFrame& out, QString* err);
+    static void applyEncoderTuning(AVCodecContext* ctx, const char* name);
 
     void freeInternal();
 
@@ -107,4 +122,21 @@ private:
     std::atomic<bool>  forceKeyframe_{false};
     std::atomic<qint64> keyframes_{0};
     bool               useHw_ = false;
+
+    // ---- GPU zero-copy state (see VideoEncoderGpu.cpp) -------------------
+    static constexpr int kGpuRing = 8;
+    bool openGpuEncoder(const EncoderOptions& opt, QString* err);
+    bool initVideoProcessor(QString* err);
+
+    bool                                   gpuActive_ = false;
+    ID3D11Device*                          gpuDevice_ = nullptr; // borrowed
+    ComPtr<ID3D11VideoDevice>              videoDev_;
+    ComPtr<ID3D11VideoContext>             videoCtx_;
+    ComPtr<ID3D11VideoProcessorEnumerator> vpEnum_;
+    ComPtr<ID3D11VideoProcessor>           vp_;
+    ComPtr<ID3D11Texture2D>                nv12Ring_[kGpuRing];
+    ComPtr<ID3D11VideoProcessorOutputView> vpOut_[kGpuRing];
+    ComPtr<ID3D11VideoProcessorInputView>  vpIn_;
+    ID3D11Texture2D*                       vpInFor_ = nullptr; // texture vpIn_ was made for
+    int                                    gpuSlot_ = 0;
 };

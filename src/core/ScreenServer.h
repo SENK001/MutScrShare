@@ -27,6 +27,7 @@ struct ServerSettings {
     int           fecR = 4;
     int           pacingUs = 0;   // per-datagram pacing to avoid burst loss
     bool          showCursor = true;
+    bool          gpuZeroCopy = true; // use the D3D11 zero-copy path when possible
 };
 
 // Owns the capture/encode/send pipeline on a dedicated worker thread.

@@ -1,4 +1,16 @@
 cmake_minimum_required(VERSION 3.21)
+
+# vcpkg's FindFFMPEG calls cmake_parse_arguments() with an empty NAMES value.
+# With CMake 3.31+ that emits an author warning unless CMP0174 is set, and
+# VS Code's CMake Tools surfaces it as a configure error.
+if(POLICY CMP0174)
+  cmake_policy(SET CMP0174 NEW)
+endif()
+# Same idea for the other "empty value" warning CMake 3.31 added.
+if(POLICY CMP0175)
+  cmake_policy(SET CMP0175 NEW)
+endif()
+
 project(MutScrShare VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -29,6 +41,8 @@ set(APP_SOURCES
     src/capture/DxgiScreenCapture.cpp
     src/codec/VideoEncoder.h
     src/codec/VideoEncoder.cpp
+    src/codec/VideoEncoderGpu.cpp
+    src/codec/CodecMap.h
     src/codec/VideoDecoder.h
     src/codec/VideoDecoder.cpp
     src/net/MulticastSender.h
@@ -110,9 +124,12 @@ if(BUILD_PIPELINE_SELFTEST)
       src/capture/DxgiScreenCapture.cpp
       src/codec/VideoEncoder.h
       src/codec/VideoEncoder.cpp
+      src/codec/VideoEncoderGpu.cpp
+      src/codec/CodecMap.h
       src/codec/VideoDecoder.h
       src/codec/VideoDecoder.cpp
       src/codec/AnnexB.h
+      src/codec/CodecMap.h
       src/common/ffheaders.h
       src/common/ThreadQueue.h
       src/fec/Gf256.h
@@ -147,9 +164,12 @@ if(BUILD_HEADLESS_AUTOTEST)
       src/capture/DxgiScreenCapture.cpp
       src/codec/VideoEncoder.h
       src/codec/VideoEncoder.cpp
+      src/codec/VideoEncoderGpu.cpp
+      src/codec/CodecMap.h
       src/codec/VideoDecoder.h
       src/codec/VideoDecoder.cpp
       src/codec/AnnexB.h
+      src/codec/CodecMap.h
       src/common/ffheaders.h
       src/common/ThreadQueue.h
       src/core/FrameTypes.h
@@ -196,9 +216,12 @@ if(BUILD_REASSEMBLY_TEST)
       tests/reassembly_test.cpp
       src/codec/VideoEncoder.h
       src/codec/VideoEncoder.cpp
+      src/codec/VideoEncoderGpu.cpp
+      src/codec/CodecMap.h
       src/codec/VideoDecoder.h
       src/codec/VideoDecoder.cpp
       src/codec/AnnexB.h
+      src/codec/CodecMap.h
       src/common/ffheaders.h
       src/common/ThreadQueue.h
       src/fec/Gf256.h
@@ -243,3 +266,12 @@ if(BUILD_CAPTURE_TIMING)
   target_link_libraries(cursor_test PRIVATE Qt6::Core Qt6::Gui d3d11 dxgi)
 endif()
 
+
+# ---- TEMP gpu probe ----
+option(BUILD_GPU_PROBE "Build GPU zero-copy probe" OFF)
+if(BUILD_GPU_PROBE)
+  add_executable(gpu_probe tests/gpu_probe.cpp)
+  target_include_directories(gpu_probe PRIVATE src)
+  target_include_directories(gpu_probe PRIVATE ${FFMPEG_INCLUDE_DIRS})
+  target_link_libraries(gpu_probe PRIVATE ${FFMPEG_LIBRARIES} d3d11 dxgi)
+endif()

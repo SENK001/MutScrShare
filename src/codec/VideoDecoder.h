@@ -13,7 +13,7 @@ public:
     VideoDecoder(const VideoDecoder&) = delete;
     VideoDecoder& operator=(const VideoDecoder&) = delete;
 
-    // Opens a decoder for the given codec (H.264 / HEVC). Attempts D3D11VA
+    // Opens a decoder for the given codec (H.264 / HEVC / AV1). Attempts D3D11VA
     // hardware decode first (unless preferHw is false) and transparently falls
     // back to the software decoder.
     bool open(AVCodecID codecId, QString* err = nullptr, bool preferHw = true);

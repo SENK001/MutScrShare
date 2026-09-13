@@ -1,5 +1,6 @@
 #include "core/ScreenServer.h"
 #include "capture/DxgiScreenCapture.h"
+#include "codec/CodecMap.h"
 #include "core/FrameTypes.h"
 #include "common/FpsLog.h"
 #include "net/ControlChannel.h"
@@ -56,10 +57,27 @@ protected:
         eopt.bitrate   = settings_.bitrate;
         eopt.keyIntervalSec = settings_.keyIntervalSec;
         eopt.kind      = settings_.encoder;
-        if (!encoder.open(eopt, &err)) {
-            notify("编码器打开失败: " + err);
-            finish(1);
-            return;
+
+        // GPU zero copy first: the desktop texture is converted to NV12 by a
+        // D3D11 video processor and encoded straight off the GPU. Falls back to
+        // the classic CPU path whenever anything is unsupported.
+        bool gpuPath = false;
+        if (settings_.gpuZeroCopy) {
+            QString gpuErr;
+            if (capture.setGpuMode(true) && encoder.openGpu(eopt, capture.device(), &gpuErr)) {
+                gpuPath = true;
+            } else {
+                capture.setGpuMode(false);
+                notify("GPU 零拷贝不可用, 使用 CPU 路径" +
+                       (gpuErr.isEmpty() ? QString() : QString(": ") + gpuErr));
+            }
+        }
+        if (!gpuPath) {
+            if (!encoder.open(eopt, &err)) {
+                notify("编码器打开失败: " + err);
+                finish(1);
+                return;
+            }
         }
         notify(QString("编码器: %1  (%2x%3)")
                    .arg(encoder.backendName())
@@ -72,7 +90,7 @@ protected:
             return;
         }
         sender.setFec(settings_.fecK, settings_.fecR);
-        sender.setCodec(encoder.codecId() == AV_CODEC_ID_HEVC ? pkt::kCodecHevc : pkt::kCodecH264);
+        sender.setCodec(packetCodecByte(encoder.codecId()));
         int pacingUs = settings_.pacingUs;
         if (pacingUs <= 0) {
             // Auto: space datagrams to match the target bitrate so bursts
@@ -121,6 +139,35 @@ protected:
         constexpr qint64 kCaptureStallMs = 3000; // reopen duplication if no new frame for this long
         timeBeginPeriod(1); // 1ms timer resolution so msleep is accurate
 
+        // The capture owns the D3D11 device the GPU encoder is built on. Before
+        // the capture is closed, every other user of that device (the AMF
+        // encoder, its textures) must be torn down - releasing the device while
+        // the encoder still references it crashes inside the driver.
+        bool encoderDetached = false;
+        auto detachEncoderBeforeCaptureReset = [&]() {
+            encoderDetached = false;
+            if (!encoder.gpuActive()) return;
+            encoder.close();
+            capture.setGpuMode(false);
+            encoderDetached = true;
+        };
+        auto rebuildAfterCaptureReset = [&]() {
+            if (!encoderDetached) return;
+            encoderDetached = false;
+            QString gpuErr;
+            if (capture.setGpuMode(true) && encoder.openGpu(eopt, capture.device(), &gpuErr)) {
+                notify("GPU 零拷贝已在新的捕获设备上重建");
+            } else {
+                capture.setGpuMode(false);
+                QString cpuErr;
+                if (!encoder.open(eopt, &cpuErr)) notify("编码器重开失败: " + cpuErr);
+                notify("GPU 零拷贝重建失败, 改用 CPU 路径" +
+                       (gpuErr.isEmpty() ? QString() : QString(": ") + gpuErr));
+            }
+            encoder.forceKeyframe(); // the new encoder must emit an IDR
+        };
+
+
         while (!stop_.load()) {
             ++owner_->loopIterations_;
 
@@ -166,7 +213,7 @@ protected:
                                .arg(capture.cursorH())
                                .arg(capture.cursorPitch()));
                 }
-                cache.bgra = bgra;
+                cache.bgra = bgra; // empty on the GPU path (frame stays on the GPU)
                 cache.width = w;
                 cache.height = h;
                 cache.pitch = pitch;
@@ -180,13 +227,23 @@ protected:
             } else if (st == DxgiScreenCapture::Status::AccessLost) {
                 ++owner_->accessLostRecovers_;
                 notify("桌面会话断开, 尝试重新捕获...");
-                capture.close();
-                if (capture.openByDeviceName(settings_.monitorDeviceName, &err)) {
-                    haveCache = false; // fresh content will come on next frame
+                const int oldW = capture.width(), oldH = capture.height();
+                QString rerr;
+                if (capture.resetDuplication(&rerr) && capture.width() == oldW &&
+                    capture.height() == oldH) {
+                    // device (and the GPU encoder on it) stays valid
+                    notify("已重新获取桌面复制");
                 } else {
-                    notify("重新打开捕获失败: " + err);
-                    std::this_thread::sleep_for(std::chrono::milliseconds(kReopenRetryMs));
+                    detachEncoderBeforeCaptureReset();
+                    capture.close();
+                    if (capture.openByDeviceName(settings_.monitorDeviceName, &err)) {
+                        rebuildAfterCaptureReset();
+                    } else {
+                        notify("重新打开捕获失败: " + err);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(kReopenRetryMs));
+                    }
                 }
+                haveCache = false;
                 nextTick = clock.elapsed() + framePeriodMs;
                 continue;
             } else if (st == DxgiScreenCapture::Status::Error) {
@@ -200,11 +257,20 @@ protected:
             // so the stream does not freeze on the last captured frame.
             if (clock.elapsed() - lastNewFrameMs > kCaptureStallMs) {
                 notify("捕获长时间无更新，重置捕获以恢复");
-                capture.close();
-                if (capture.openByDeviceName(settings_.monitorDeviceName, &err)) {
-                    // keep the cached frame so the stream continues
+                const int oldW = capture.width(), oldH = capture.height();
+                QString rerr;
+                if (capture.resetDuplication(&rerr) && capture.width() == oldW &&
+                    capture.height() == oldH) {
+                    // keep the cached frame: the device did not change
                 } else {
-                    notify("重置捕获失败: " + err);
+                    detachEncoderBeforeCaptureReset();
+                    capture.close();
+                    haveCache = false;
+                    if (capture.openByDeviceName(settings_.monitorDeviceName, &err)) {
+                        rebuildAfterCaptureReset();
+                    } else {
+                        notify("重置捕获失败: " + err);
+                    }
                 }
                 lastNewFrameMs = clock.elapsed();
             }
@@ -213,8 +279,13 @@ protected:
                 EncodedFrame ef;
                 QElapsedTimer encTimer;
                 encTimer.start();
-                if (encoder.encodeFrame(reinterpret_cast<const uint8_t*>(cache.bgra.constData()),
-                                        cache.pitch, ef, &err)) {
+                const bool encOk =
+                    encoder.gpuActive()
+                        ? encoder.encodeTexture(capture.frameTexture(), ef, &err)
+                        : encoder.encodeFrame(
+                              reinterpret_cast<const uint8_t*>(cache.bgra.constData()),
+                              cache.pitch, ef, &err);
+                if (encOk) {
                     const qint64 encMs = encTimer.elapsed();
                     fpslog::record("encdur", encMs);
                     if (!ef.data.isEmpty()) {

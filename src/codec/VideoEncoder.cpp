@@ -38,6 +38,8 @@ struct SwBackend {
 static const SwBackend kSwBackends[] = {
     {"hevc_amf", EncoderKind::Amf, "AMF HEVC (AMD)", AV_PIX_FMT_NV12, AV_CODEC_ID_HEVC},
     {"h264_amf", EncoderKind::Amf, "AMF H.264 (AMD)", AV_PIX_FMT_NV12, AV_CODEC_ID_H264},
+    {"libsvtav1", EncoderKind::SvtAv1, "SVT-AV1 (软件, 屏幕内容优化)", AV_PIX_FMT_YUV420P,
+     AV_CODEC_ID_AV1},
     {"libx264",  EncoderKind::X264, "libx264 (software)", AV_PIX_FMT_YUV420P, AV_CODEC_ID_H264},
 };
 
@@ -81,7 +83,7 @@ static QByteArray extractSpsPps(const QByteArray& au, AVCodecID codecId) {
 }
 
 // Low-latency tuning per vendor. Unknown options are ignored.
-static void applyEncoderTuning(AVCodecContext* ctx, const char* name) {
+void VideoEncoder::applyEncoderTuning(AVCodecContext* ctx, const char* name) {
     if (!ctx->priv_data) return;
     const char* n = name ? name : "";
     if (strstr(n, "amf")) {
@@ -101,6 +103,19 @@ static void applyEncoderTuning(AVCodecContext* ctx, const char* name) {
         av_opt_set(ctx->priv_data, "preset", "veryfast", 0);
     } else if (strstr(n, "mf")) {
         av_opt_set(ctx->priv_data, "scenario", "display_remoting", 0);
+    } else if (strstr(n, "svtav1")) {
+        // Low-latency screen-content configuration. svtav1-params takes the
+        // SVT-AV1 configuration keys and is applied after the wrapper's own
+        // defaults (so it overrides them):
+        //   rtc=1         real-time communication settings
+        //   pred-struct=1 low-delay P (no B frames)
+        //   scm=3         screen content mode (sharp text/UI edges)
+        //   lookahead=0   no look-ahead buffering
+        av_opt_set_int(ctx->priv_data, "preset", 10, 0);
+        av_opt_set(ctx->priv_data, "svtav1-params",
+                   "rtc=1:pred-struct=1:scm=3:lookahead=0", 0);
+        // The wrapper picks CBR only when rc_max_rate == bit_rate.
+        ctx->rc_max_rate = ctx->bit_rate;
     }
 }
 
@@ -112,7 +127,10 @@ QStringList VideoEncoder::availableBackendNames() {
     for (const auto& b : kBackends) {
         if (avcodec_find_encoder_by_name(b.name)) names << QString::fromLatin1(b.name);
     }
-    if (avcodec_find_encoder_by_name("libx264")) names << QString::fromLatin1("libx264");
+    for (const auto& b : kSwBackends) {
+        if (avcodec_find_encoder_by_name(b.name) && !names.contains(QString::fromLatin1(b.name)))
+            names << QString::fromLatin1(b.name);
+    }
     return names;
 }
 
@@ -123,6 +141,7 @@ QString VideoEncoder::kindName(EncoderKind k) {
         case EncoderKind::Qsv: return "QSV (Intel)";
         case EncoderKind::MediaFoundation: return "MediaFoundation";
         case EncoderKind::X264: return "libx264 (software)";
+        case EncoderKind::SvtAv1: return "SVT-AV1 (software)";
         case EncoderKind::Auto: return "Auto";
     }
     return "Auto";
@@ -134,6 +153,7 @@ EncoderKind VideoEncoder::kindFromName(const QString& n) {
     if (n == "QSV (Intel)") return EncoderKind::Qsv;
     if (n == "MediaFoundation") return EncoderKind::MediaFoundation;
     if (n == "libx264 (software)") return EncoderKind::X264;
+    if (n == "SVT-AV1 (software)") return EncoderKind::SvtAv1;
     return EncoderKind::Auto;
 }
 
@@ -426,23 +446,35 @@ bool VideoEncoder::encodeFrame(const uint8_t* bgra, int srcLinesize, EncodedFram
         if (err) *err = "avcodec_send_frame: " + avErr(ret);
         return false;
     }
+    return drainPacket(out, err);
+}
 
-    // drain
+// Pull at most one access unit out of the encoder.
+bool VideoEncoder::drainPacket(EncodedFrame& out, QString* err) {
+    (void)err;
     AVPacket* pkt = av_packet_alloc();
     bool sawPkt = false;
     while (true) {
         int r = avcodec_receive_packet(codecCtx_, pkt);
         if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) break;
         if (r < 0) break;
-        out.data = toAnnexB(pkt->data, pkt->size);
+        if (codecId_ == AV_CODEC_ID_AV1) {
+            // AV1 has no Annex-B format and no SPS/PPS: forward the OBUs as-is
+            // (each keyframe carries its own sequence header).
+            out.data = QByteArray(reinterpret_cast<const char*>(pkt->data), pkt->size);
+        } else {
+            out.data = toAnnexB(pkt->data, pkt->size);
+        }
         out.keyframe = (pkt->flags & AV_PKT_FLAG_KEY) != 0;
         if (out.keyframe) {
             keyframes_.fetch_add(1);
-            const QByteArray sps = extractSpsPps(out.data, codecId_);
-            if (!sps.isEmpty()) {
-                spsPps_ = sps; // refresh (may change on resolution change)
-            } else if (!spsPps_.isEmpty()) {
-                out.data.prepend(spsPps_); // keyframe missing SPS/PPS: re-add them
+            if (codecId_ != AV_CODEC_ID_AV1) {
+                const QByteArray sps = extractSpsPps(out.data, codecId_);
+                if (!sps.isEmpty()) {
+                    spsPps_ = sps; // refresh (may change on resolution change)
+                } else if (!spsPps_.isEmpty()) {
+                    out.data.prepend(spsPps_); // keyframe missing SPS/PPS: re-add them
+                }
             }
         }
         sawPkt = true;
@@ -467,6 +499,18 @@ void VideoEncoder::freeInternal() {
     if (swFrame_) { av_frame_free(&swFrame_); swFrame_ = nullptr; }
     if (hwFramesRef_) { av_buffer_unref(&hwFramesRef_); hwFramesRef_ = nullptr; }
     if (hwDeviceRef_) { av_buffer_unref(&hwDeviceRef_); hwDeviceRef_ = nullptr; }
+    // GPU zero-copy state (all ComPtrs release automatically)
+    gpuActive_ = false;
+    gpuDevice_ = nullptr;
+    vpInFor_ = nullptr;
+    gpuSlot_ = 0;
+    videoDev_.Reset();
+    videoCtx_.Reset();
+    vpEnum_.Reset();
+    vp_.Reset();
+    vpIn_.Reset();
+    for (auto& t : nv12Ring_) t.Reset();
+    for (auto& v : vpOut_) v.Reset();
     useHw_ = false;
     activeName_.clear();
     spsPps_.clear();

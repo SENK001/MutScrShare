@@ -3,6 +3,7 @@
 #include <QGuiApplication>
 #include <QCursor>
 #include <QDebug>
+#include <d3d10.h>
 
 #include <cstring>
 #include <cstdio>
@@ -84,8 +85,16 @@ bool DxgiScreenCapture::createDeviceForOutput(int adapterIndex, int outputIndex,
                                   D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
     D3D_FEATURE_LEVEL fl{};
     hr = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-                           D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 4, D3D11_SDK_VERSION,
+                           D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                           levels, 4, D3D11_SDK_VERSION,
                            device_.GetAddressOf(), &fl, context_.GetAddressOf());
+    if (SUCCEEDED(hr) && device_) {
+        // The device is shared with the encoder (GPU zero-copy) and AMF runs on
+        // its own threads, so protect it against concurrent use.
+        ComPtr<ID3D10Multithread> mt;
+        if (SUCCEEDED(device_->QueryInterface(IID_PPV_ARGS(&mt))) && mt)
+            mt->SetMultithreadProtected(TRUE);
+    }
     if (FAILED(hr)) {
         device_.Reset();
         context_.Reset();
@@ -132,11 +141,54 @@ bool DxgiScreenCapture::createDeviceForOutput(int adapterIndex, int outputIndex,
     return true;
 }
 
+bool DxgiScreenCapture::resetDuplication(QString* err) {
+    if (!device_) {
+        if (err) *err = "no device";
+        return false;
+    }
+    duplication_.Reset();
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1),
+                                  reinterpret_cast<void**>(factory.GetAddressOf())))) {
+        if (err) *err = "CreateDXGIFactory1 failed";
+        return false;
+    }
+    ComPtr<IDXGIAdapter1> adapter;
+    if (FAILED(factory->EnumAdapters1(static_cast<UINT>(adapterIndex_),
+                                      adapter.GetAddressOf()))) {
+        if (err) *err = "adapter lookup failed";
+        return false;
+    }
+    ComPtr<IDXGIOutput> output;
+    if (FAILED(adapter->EnumOutputs(static_cast<UINT>(outputIndex_), output.GetAddressOf()))) {
+        if (err) *err = "output lookup failed";
+        return false;
+    }
+    ComPtr<IDXGIOutput1> output1;
+    if (FAILED(output.As(&output1))) {
+        if (err) *err = "QueryInterface(IDXGIOutput1) failed";
+        return false;
+    }
+    const HRESULT hr = output1->DuplicateOutput(device_.Get(), duplication_.GetAddressOf());
+    if (FAILED(hr)) {
+        duplication_.Reset();
+        if (err) *err = "DuplicateOutput failed " + hresultToString(hr);
+        return false;
+    }
+    DXGI_OUTDUPL_DESC dd{};
+    duplication_->GetDesc(&dd);
+    width_ = static_cast<int>(dd.ModeDesc.Width);
+    height_ = static_cast<int>(dd.ModeDesc.Height);
+    return true;
+}
+
 bool DxgiScreenCapture::openByDeviceName(const QString& deviceName, QString* err) {
     close();
     auto monitors = enumerateMonitors();
     for (const auto& mi : monitors) {
         if (mi.name == deviceName) {
+            adapterIndex_ = mi.adapterIndex;
+            outputIndex_ = mi.outputIndex;
             if (!createDeviceForOutput(mi.adapterIndex, mi.outputIndex, err)) {
                 if (err && err->isEmpty()) *err = "failed to open " + deviceName;
                 return false;
@@ -228,14 +280,19 @@ DxgiScreenCapture::Status DxgiScreenCapture::capture(int timeoutMs, QByteArray& 
     const bool sizeChanged = (desc.Width != static_cast<UINT>(width_) ||
                               desc.Height != static_cast<UINT>(height_));
     if (!sizeChanged) {
-        context_->CopyResource(staging_.Get(), tex.Get());
+        if (gpuMode_ && gpuFrame_) {
+            context_->CopyResource(gpuFrame_.Get(), tex.Get());
+        } else {
+            context_->CopyResource(staging_.Get(), tex.Get());
+        }
     }
     duplication_->ReleaseFrame();
     if (sizeChanged) {
-        // mode change without access-lost; recreate staging and skip this frame
+        // mode change without access-lost; recreate targets and skip this frame
         width_  = static_cast<int>(desc.Width);
         height_ = static_cast<int>(desc.Height);
-        if (!createStaging(width_, height_)) {
+        const bool ok = gpuMode_ ? createGpuFrame(width_, height_) : createStaging(width_, height_);
+        if (!ok) {
             return Status::Error;
         }
         return Status::NoChange;
@@ -245,6 +302,21 @@ DxgiScreenCapture::Status DxgiScreenCapture::capture(int timeoutMs, QByteArray& 
     lastFormat_ = static_cast<unsigned>(desc.Format);
     lastAccumulated_ = fi.AccumulatedFrames;
 
+    const int w = static_cast<int>(desc.Width);
+    const int h = static_cast<int>(desc.Height);
+
+    if (gpuMode_ && gpuFrame_) {
+        // zero copy: the frame stays on the GPU, so only the (tiny) cursor
+        // region is touched on the CPU.
+        if (cursorEnabled_ && !patchCursorGpu()) return Status::Error;
+        width     = w;
+        height    = h;
+        rowPitch  = 0;
+        width_    = w;
+        height_   = h;
+        return Status::NewFrame;
+    }
+
     D3D11_MAPPED_SUBRESOURCE map{};
     hr = context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &map);
     if (FAILED(hr)) {
@@ -252,8 +324,6 @@ DxgiScreenCapture::Status DxgiScreenCapture::capture(int timeoutMs, QByteArray& 
         return Status::Error;
     }
 
-    const int w = static_cast<int>(desc.Width);
-    const int h = static_cast<int>(desc.Height);
     const int pitch = static_cast<int>(map.RowPitch);
     outBgra.resize(pitch * h);
     const uint8_t* src = static_cast<const uint8_t*>(map.pData);
@@ -264,7 +334,7 @@ DxgiScreenCapture::Status DxgiScreenCapture::capture(int timeoutMs, QByteArray& 
     }
     context_->Unmap(staging_.Get(), 0);
 
-    if (cursorEnabled_) drawCursor(dst, w, h, pitch);
+    if (cursorEnabled_) drawCursor(dst, pitch, 0, 0, w, h);
 
     width     = w;
     height    = h;
@@ -274,18 +344,133 @@ DxgiScreenCapture::Status DxgiScreenCapture::capture(int timeoutMs, QByteArray& 
     return Status::NewFrame;
 }
 
+bool DxgiScreenCapture::setGpuMode(bool on) {
+    gpuMode_ = on;
+    if (on && width_ > 0 && height_ > 0 && !createGpuFrame(width_, height_)) {
+        gpuMode_ = false;
+        return false;
+    }
+    return true;
+}
+
+bool DxgiScreenCapture::createGpuFrame(int w, int h) {
+    gpuFrame_.Reset();
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(w);
+    td.Height = static_cast<UINT>(h);
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    // The video processor does not need this texture, but the cursor patch
+    // copies into/out of it, so it stays a plain GPU texture.
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    HRESULT hr = device_->CreateTexture2D(&td, nullptr, gpuFrame_.GetAddressOf());
+    if (FAILED(hr)) {
+        setError("gpu frame texture failed " + hresultToString(hr));
+        return false;
+    }
+    return true;
+}
+
+bool DxgiScreenCapture::patchCursorGpu() {
+    if (!cursorVisible_ || !cursorShapeValid_ || cursorInfo_.Width == 0 || cursorInfo_.Height == 0)
+        return true;
+
+    const int cw = static_cast<int>(cursorInfo_.Width);
+    const int ch = static_cast<int>(cursorInfo_.Height);
+    // Rows that the cursor can touch (it is drawn with its top-left at the
+    // reported position).
+    const int x0 = qMax(0, cursorX_);
+    const int y0 = qMax(0, cursorY_);
+    const int x1 = qMin(width_, cursorX_ + cw);
+    const int y1 = qMin(height_, cursorY_ + ch);
+    if (x1 <= x0 || y1 <= y0) return true;
+
+    const int bw = x1 - x0;
+    const int bh = y1 - y0;
+    if (!cursorStage_ || cursorStageW_ < bw || cursorStageH_ < bh) {
+        cursorStage_.Reset();
+        const int sw = qMax(bw, 128), sh = qMax(bh, 128);
+        D3D11_TEXTURE2D_DESC sd{};
+        sd.Width = static_cast<UINT>(sw);
+        sd.Height = static_cast<UINT>(sh);
+        sd.MipLevels = 1;
+        sd.ArraySize = 1;
+        sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        sd.SampleDesc.Count = 1;
+        sd.Usage = D3D11_USAGE_STAGING;
+        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(device_->CreateTexture2D(&sd, nullptr, cursorStage_.GetAddressOf()))) {
+            setError("cursor staging texture failed");
+            return false;
+        }
+        cursorStageW_ = sw;
+        cursorStageH_ = sh;
+    }
+
+    D3D11_BOX box{};
+    box.left = static_cast<UINT>(x0);
+    box.top = static_cast<UINT>(y0);
+    box.right = static_cast<UINT>(x1);
+    box.bottom = static_cast<UINT>(y1);
+    box.front = 0;
+    box.back = 1;
+    context_->CopySubresourceRegion(cursorStage_.Get(), 0, 0, 0, 0, gpuFrame_.Get(), 0, &box);
+
+    D3D11_MAPPED_SUBRESOURCE map{};
+    if (FAILED(context_->Map(cursorStage_.Get(), 0, D3D11_MAP_READ, 0, &map))) {
+        setError("cursor staging map(read) failed");
+        return false;
+    }
+    std::vector<uint8_t> tmp(static_cast<size_t>(bw) * bh * 4);
+    for (int y = 0; y < bh; ++y)
+        std::memcpy(tmp.data() + static_cast<size_t>(y) * bw * 4,
+                    static_cast<const uint8_t*>(map.pData) + static_cast<int64_t>(y) * map.RowPitch,
+                    static_cast<size_t>(bw) * 4);
+    context_->Unmap(cursorStage_.Get(), 0);
+
+    // Same compositing as the CPU path, but into the small region.
+    drawCursor(tmp.data(), bw * 4, x0, y0, bw, bh);
+
+    if (FAILED(context_->Map(cursorStage_.Get(), 0, D3D11_MAP_WRITE, 0, &map))) {
+        setError("cursor staging map(write) failed");
+        return false;
+    }
+    for (int y = 0; y < bh; ++y)
+        std::memcpy(static_cast<uint8_t*>(map.pData) + static_cast<int64_t>(y) * map.RowPitch,
+                    tmp.data() + static_cast<size_t>(y) * bw * 4, static_cast<size_t>(bw) * 4);
+    context_->Unmap(cursorStage_.Get(), 0);
+
+    // copy back: destination is the same region of the frame, source is the
+    // top-left corner of the staging texture
+    D3D11_BOX srcBox{};
+    srcBox.left = 0;
+    srcBox.top = 0;
+    srcBox.right = static_cast<UINT>(bw);
+    srcBox.bottom = static_cast<UINT>(bh);
+    srcBox.front = 0;
+    srcBox.back = 1;
+    context_->CopySubresourceRegion(gpuFrame_.Get(), 0, static_cast<UINT>(x0), static_cast<UINT>(y0),
+                                    0, cursorStage_.Get(), 0, &srcBox);
+    return true;
+}
+
 // Composite the hardware cursor onto the captured BGRA frame.
-void DxgiScreenCapture::drawCursor(uint8_t* dst, int w, int h, int pitch) {
+void DxgiScreenCapture::drawCursor(uint8_t* dst, int pitch, int originX, int originY, int clipW,
+                                   int clipH) {
     if (!cursorVisible_ || !cursorShapeValid_ || cursorInfo_.Width == 0 || cursorInfo_.Height == 0)
         return;
 
+    const int w = clipW, h = clipH;
     const int cw = static_cast<int>(cursorInfo_.Width);
     const int ch = static_cast<int>(cursorInfo_.Height);
     const int cpitch = static_cast<int>(cursorInfo_.Pitch);
     // Per the DXGI docs, PointerPosition is the cursor shape's TOP-LEFT corner
     // (the hot spot is NOT applied when drawing).
-    const int ox = cursorX_;
-    const int oy = cursorY_;
+    const int ox = cursorX_ - originX;
+    const int oy = cursorY_ - originY;
 
     const uint8_t* shape = cursorShape_.data();
 
@@ -353,6 +538,9 @@ void DxgiScreenCapture::drawCursor(uint8_t* dst, int w, int h, int pitch) {
 void DxgiScreenCapture::close() {
     duplication_.Reset();
     staging_.Reset();
+    gpuFrame_.Reset();
+    cursorStage_.Reset();
+    cursorStageW_ = cursorStageH_ = 0;
     context_.Reset();
     device_.Reset();
     deviceReady_ = false;
