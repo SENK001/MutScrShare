@@ -62,6 +62,21 @@ set(APP_SOURCES
 )
 
 add_executable(MutScrShare WIN32 ${APP_SOURCES})
+# Application icon + Windows version resource: res/app.rc.in is generated with
+# the project version, res/app.qrc embeds the icon for the Qt window icon.
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/res/app.rc.in
+    ${CMAKE_CURRENT_BINARY_DIR}/app.rc
+    @ONLY
+)
+target_sources(MutScrShare PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}/app.rc
+    ${CMAKE_CURRENT_SOURCE_DIR}/res/app.qrc
+)
+# The generated .rc references "app.ico" relative to the res/ directory.
+target_include_directories(MutScrShare PRIVATE res)
+# Single source of truth for the version shown in the UI / startup log.
+target_compile_definitions(MutScrShare PRIVATE APP_VERSION="${PROJECT_VERSION}")
 set_target_properties(MutScrShare PROPERTIES
     AUTOMOC ON
     AUTOUIC ON

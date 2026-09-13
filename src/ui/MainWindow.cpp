@@ -48,7 +48,8 @@ bool isHardwareKind(EncoderKind k) {
 } // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
-    setWindowTitle("MutScrShare - 局域网屏幕共享 (DXGI + FFmpeg + UDP组播)");
+    setWindowTitle(QString("MutScrShare %1 - 局域网屏幕共享 (DXGI + FFmpeg + UDP组播)")
+                       .arg(APP_VERSION));
     resize(520, 760);
 
     auto* central = new QWidget(this);
@@ -204,7 +205,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     refreshMonitors();
     refreshInterfaces();
-    log("就绪。可在本机同时开启“分享”和“观看”进行回环测试。");
+    log(QString("MutScrShare %1 就绪。可在本机同时开启“分享”和“观看”进行回环测试。")
+            .arg(APP_VERSION));
 
     // diagnostics/automation: MSS_AUTOSTART=1 starts share + watch
     if (qgetenv("MSS_AUTOSTART") == "1") {
