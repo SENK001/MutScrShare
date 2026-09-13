@@ -30,7 +30,13 @@
   "buildPresets": [
     {
       "name": "release",
-      "displayName": "RelWithDebInfo",
+      "displayName": "Release (optimized, no debug info)",
+      "configurePreset": "vs2022-x64",
+      "configuration": "Release"
+    },
+    {
+      "name": "relwithdebinfo",
+      "displayName": "RelWithDebInfo (optimized + .pdb)",
       "configurePreset": "vs2022-x64",
       "configuration": "RelWithDebInfo"
     },

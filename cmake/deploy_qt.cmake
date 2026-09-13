@@ -1,5 +1,13 @@
-# Deploy Qt/FFmpeg runtime DLLs and the platform plugin next to the executable.
-# Invoked at build time (POST_BUILD) via:
+# Deploy the Qt platform plugin next to the executable (POST_BUILD).
+#
+# The runtime DLLs themselves are already copied automatically by vcpkg's
+# applocal step (VCPKG_APPLOCAL_DEPS, ON by default for dynamic triplets): it
+# walks the executable's PE import table and copies exactly the required DLLs
+# from the triplet's bin directory. Qt plugins are loaded at runtime and are
+# therefore not part of that import closure, so only the platform plugin needs
+# to be copied here.
+#
+# Invoked at build time via:
 #   cmake -DCONFIG=<config> -DEXE_DIR=<dir> -DVCPKG_INSTALLED=<dir> -P deploy_qt.cmake
 #
 # CONFIG: Debug | Release | RelWithDebInfo | MinSizeRel
@@ -8,31 +16,17 @@ if(NOT DEFINED CONFIG OR NOT DEFINED EXE_DIR OR NOT DEFINED VCPKG_INSTALLED)
     message(FATAL_ERROR "deploy_qt.cmake: CONFIG/EXE_DIR/VCPKG_INSTALLED are required")
 endif()
 
-set(IS_DEBUG FALSE)
 if(CONFIG STREQUAL "Debug")
-    set(IS_DEBUG TRUE)
-endif()
-
-if(IS_DEBUG)
-    set(BIN_DIR "${VCPKG_INSTALLED}/debug/bin")
-    set(PLUGIN "qwindowsd.dll")
+    set(PLUGIN_SRC "${VCPKG_INSTALLED}/debug/Qt6/plugins/platforms/qwindowsd.dll")
 else()
-    set(BIN_DIR "${VCPKG_INSTALLED}/bin")
-    set(PLUGIN "qwindows.dll")
+    set(PLUGIN_SRC "${VCPKG_INSTALLED}/Qt6/plugins/platforms/qwindows.dll")
 endif()
 
-# 1) copy every runtime DLL (Qt, FFmpeg, and their transitive deps)
-file(GLOB DLLS "${BIN_DIR}/*.dll")
-if(DLLS)
-    file(COPY ${DLLS} DESTINATION "${EXE_DIR}")
-endif()
-
-# 2) platform plugin into <exe>/platforms/
-set(PLUGIN_SRC "${VCPKG_INSTALLED}/Qt6/plugins/platforms/${PLUGIN}")
-if(IS_DEBUG)
-    set(PLUGIN_SRC "${VCPKG_INSTALLED}/debug/Qt6/plugins/platforms/${PLUGIN}")
-endif()
 file(MAKE_DIRECTORY "${EXE_DIR}/platforms")
 if(EXISTS "${PLUGIN_SRC}")
     file(COPY "${PLUGIN_SRC}" DESTINATION "${EXE_DIR}/platforms")
+else()
+    # Without it the GUI cannot start ("could not find or load the Qt platform
+    # plugin"), so make the problem visible at build time.
+    message(WARNING "deploy_qt.cmake: platform plugin not found: ${PLUGIN_SRC}")
 endif()
