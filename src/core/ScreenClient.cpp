@@ -1,6 +1,7 @@
 #include "core/ScreenClient.h"
 #include "codec/CodecMap.h"
 #include "codec/VideoDecoder.h"
+#include "core/FrameTypes.h"
 #include "common/FpsLog.h"
 #include "net/ControlChannel.h"
 #include "net/MulticastReceiver.h"
@@ -112,6 +113,9 @@ protected:
         fpsClock.start();
         qint64 lastFpsMs = 0;
         qint64 fpsCount = 0;
+        bool   lowFpsActive = false;
+        int    lowFpsStreak = 0;
+        qint64 lastLowFpsLogMs = 0;
         qint64 lastDecodeLogMs = 0;
 
         while (!stop_.load()) {
@@ -167,8 +171,30 @@ protected:
             ++fpsCount;
             const qint64 fpElapsed = fpsClock.elapsed();
             if (fpElapsed - lastFpsMs >= 500) {
-                if (fpElapsed > lastFpsMs)
-                    owner_->fpsX10_.store(fpsCount * 10000 / (fpElapsed - lastFpsMs));
+                const qint64 fps10 = fpsCount * 10000 / qMax<qint64>(1, fpElapsed - lastFpsMs);
+                owner_->fpsX10_.store(fps10);
+                // Log when reception/decoding cannot keep up (below 20 fps) and
+                // again when it recovers. Two consecutive windows (~1 s) are
+                // required so a single hiccup does not raise a false alarm;
+                // repeated every 5 s while it stays low.
+                if (fpElapsed > kLowFpsWarmupMs && fps10 < kLowFpsX10) {
+                    ++lowFpsStreak;
+                    if (lowFpsStreak >= 2 &&
+                        (!lowFpsActive || fpElapsed - lastLowFpsLogMs > 5000)) {
+                        lowFpsActive = true;
+                        lastLowFpsLogMs = fpElapsed;
+                        fpslog::record("lowfps", fps10);
+                        notify(QString("接收帧率偏低: %1 fps (低于 %2 fps)")
+                                   .arg(fps10 / 10.0, 0, 'f', 1)
+                                   .arg(kLowFpsX10 / 10));
+                    }
+                } else {
+                    lowFpsStreak = 0;
+                    if (lowFpsActive) {
+                        lowFpsActive = false;
+                        notify(QString("接收帧率恢复: %1 fps").arg(fps10 / 10.0, 0, 'f', 1));
+                    }
+                }
                 fpsCount = 0;
                 lastFpsMs = fpElapsed;
             }

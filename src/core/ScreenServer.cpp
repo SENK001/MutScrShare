@@ -137,6 +137,12 @@ protected:
         qint64 lastNewFrameMs = clock.elapsed();
         qint64 lastNewFrameLogMs = 0;
         unsigned lastCursorType_ = 0xFFFFFFFF;
+        // encode-rate watchdog state (see the check at the end of the loop)
+        qint64 fpsSampleMs = clock.elapsed();
+        qint64 fpsSampleFrames = 0;
+        bool   lowFpsActive = false;
+        int    lowFpsStreak = 0;
+        qint64 lastLowFpsLogMs = 0;
 
         constexpr int kReopenRetryMs = 500;
         constexpr qint64 kCaptureStallMs = 3000; // reopen duplication if no new frame for this long
@@ -308,6 +314,37 @@ protected:
                 owner_->bytesSent_.store(sender.bytesSent());
                 owner_->sendErrors_.store(sender.sendErrors());
             }
+
+            // Encode-rate watchdog: report when the encoder cannot keep up with
+            // the requested frame rate (below 20 fps), and again when it
+            // recovers. Repeated every 5 s while it stays low.
+            const qint64 nowMs = clock.elapsed();
+            if (nowMs - fpsSampleMs >= 1000) {
+                const qint64 frames = owner_->framesEncoded_.load();
+                const qint64 fps10 = (frames - fpsSampleFrames) * 10000 /
+                                     qMax<qint64>(1, nowMs - fpsSampleMs);
+                fpsSampleMs = nowMs;
+                fpsSampleFrames = frames;
+                if (nowMs > kLowFpsWarmupMs && fps10 < kLowFpsX10) {
+                    ++lowFpsStreak;
+                    if (lowFpsStreak >= 2 &&
+                        (!lowFpsActive || nowMs - lastLowFpsLogMs > 5000)) {
+                        lowFpsActive = true;
+                        lastLowFpsLogMs = nowMs;
+                        fpslog::record("lowfps", fps10);
+                        notify(QString("编码帧率偏低: %1 fps (目标 %2 fps)")
+                                   .arg(fps10 / 10.0, 0, 'f', 1)
+                                   .arg(settings_.fps));
+                    }
+                } else {
+                    lowFpsStreak = 0;
+                    if (lowFpsActive) {
+                        lowFpsActive = false;
+                        notify(QString("编码帧率恢复: %1 fps").arg(fps10 / 10.0, 0, 'f', 1));
+                    }
+                }
+            }
+
             // advance to the next tick; if we fell behind, do not burst catch-up
             nextTick += framePeriodMs;
             if (nextTick <= clock.elapsed()) nextTick = clock.elapsed() + framePeriodMs;
