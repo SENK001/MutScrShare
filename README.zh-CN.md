@@ -99,6 +99,24 @@ src/core      ScreenServer / ScreenClient 工作线程
 src/ui        主窗口 + 独立观看窗口
 ```
 
+## 开源协议
+
+GNU General Public License v3.0 或更高版本（SPDX：`GPL-3.0-or-later`），详见
+[LICENSE](LICENSE)。Copyright (C) 2026 SENK001。
+
+选 GPL 是由依赖决定的：本项目的 FFmpeg 构建启用了 x264（`GPL-2.0-or-later`），
+使 FFmpeg 整体变为 GPL；Qt 6 为 `LGPL-3.0`（LGPLv3 可整体转为 GPLv3）。（注：动态链接 Qt 即可满足 LGPLv3，无需开源 Qt 改动。）因此分发二进制时还需一并满足 FFmpeg/x264 的 GPL 义务（提供对应源码）。
+
+| 组件 | 协议 |
+|---|---|
+| FFmpeg（经 x264 触发 `--enable-gpl`）| GPL-2.0-or-later |
+| x264 | GPL-2.0-or-later |
+| Qt 6（Widgets、Network）| LGPL-3.0，动态链接 |
+| SVT-AV1、dav1d、Intel VPL、zlib/zstd/bz2/brotli | 宽松协议（BSD/MIT/zlib）|
+
+如果必须使用宽松协议：从 FFmpeg 特性里去掉 `x264`（端口将不再带 GPL 标记）并改用
+合适的 Qt 构建，届时才可以考虑 MIT/Apache-2.0。
+
 ## 说明与限制
 
 - 仅支持 Windows（依赖 DXGI、D3D11、`SetWindowDisplayAffinity`）。

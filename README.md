@@ -113,6 +113,27 @@ src/core      ScreenServer / ScreenClient worker threads
 src/ui        MainWindow + standalone viewer window
 ```
 
+## License
+
+GNU General Public License v3.0 or later (SPDX: `GPL-3.0-or-later`) — see
+[LICENSE](LICENSE). Copyright (C) 2026 SENK001.
+
+The GPL comes from the dependency stack: the FFmpeg build used here includes
+x264 (`GPL-2.0-or-later`), which makes FFmpeg GPL as well, and Qt 6 is
+`LGPL-3.0` (LGPLv3 may be conveyed under GPLv3). Distributing binaries therefore
+also means complying with the GPL for FFmpeg/x264, i.e. offering their sources.
+
+| Component | License |
+|---|---|
+| FFmpeg (built with `--enable-gpl` via x264) | GPL-2.0-or-later |
+| x264 | GPL-2.0-or-later |
+| Qt 6 (Widgets, Network) | LGPL-3.0, dynamically linked |
+| SVT-AV1, dav1d, Intel VPL, zlib/zstd/bz2/brotli | permissive (BSD/MIT/zlib) |
+
+If you need a permissive license, drop `x264` from the FFmpeg features (the port
+then builds without the GPL flag) and relink against a Qt build you are happy
+with; MIT/Apache-2.0 only becomes an option then.
+
 ## Notes and limitations
 
 - Windows-only by design (DXGI, D3D11, `SetWindowDisplayAffinity`).
