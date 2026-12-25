@@ -11,7 +11,92 @@ if(POLICY CMP0175)
   cmake_policy(SET CMP0175 NEW)
 endif()
 
-project(MutScrShare VERSION 0.1.0 LANGUAGES CXX)
+set(MUTSCR_VERSION "" CACHE STRING "Binary version X.Y.Z; empty = derive from git branch/tag")
+
+# Binary version tracks the branch/tag:
+#   baseline_X.Y.Z_dev -> X.Y.Z
+#   tag baseline_X.Y.Z -> X.Y.Z
+#   other refs/branches -> nearest baseline_X.Y.Z tag, then 0.1.0 fallback
+set(_mss_version "")
+if(NOT "${MUTSCR_VERSION}" STREQUAL "")
+  set(_mss_version "${MUTSCR_VERSION}")
+elseif(DEFINED ENV{MUTSCR_VERSION} AND NOT "$ENV{MUTSCR_VERSION}" STREQUAL "")
+  set(_mss_version "$ENV{MUTSCR_VERSION}")
+endif()
+set(_mss_git_head "")
+if("${_mss_version}" STREQUAL "")
+  find_program(_mss_git git)
+  if(_mss_git)
+    execute_process(
+      COMMAND "${_mss_git}" rev-parse --abbrev-ref HEAD
+      WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+      OUTPUT_VARIABLE _mss_branch OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET RESULT_VARIABLE _mss_git_rc)
+    if(_mss_git_rc EQUAL 0)
+      execute_process(
+        COMMAND "${_mss_git}" rev-parse --git-path HEAD
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        OUTPUT_VARIABLE _mss_head OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET RESULT_VARIABLE _mss_head_rc)
+      if(_mss_head_rc EQUAL 0)
+        if(IS_ABSOLUTE "${_mss_head}")
+          set(_mss_git_head "${_mss_head}")
+        else()
+          set(_mss_git_head "${CMAKE_SOURCE_DIR}/${_mss_head}")
+        endif()
+      endif()
+      if(_mss_branch MATCHES "^baseline_([0-9]+\\.[0-9]+\\.[0-9]+)_dev$")
+        set(_mss_version "${CMAKE_MATCH_1}")
+      endif()
+      if("${_mss_version}" STREQUAL "" AND DEFINED ENV{GITHUB_HEAD_REF}
+         AND "$ENV{GITHUB_HEAD_REF}" MATCHES "^baseline_([0-9]+\\.[0-9]+\\.[0-9]+)_dev$")
+        set(_mss_version "${CMAKE_MATCH_1}")
+      endif()
+      if("${_mss_version}" STREQUAL "")
+        execute_process(
+          COMMAND "${_mss_git}" describe --tags --exact-match --match "baseline_*" HEAD
+          WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+          OUTPUT_VARIABLE _mss_tag OUTPUT_STRIP_TRAILING_WHITESPACE
+          ERROR_QUIET RESULT_VARIABLE _mss_tag_rc)
+        if(_mss_tag_rc EQUAL 0
+           AND _mss_tag MATCHES "^baseline_([0-9]+\\.[0-9]+\\.[0-9]+)$")
+          set(_mss_version "${CMAKE_MATCH_1}")
+        endif()
+      endif()
+      if("${_mss_version}" STREQUAL "" AND DEFINED ENV{GITHUB_REF_NAME}
+         AND "$ENV{GITHUB_REF_NAME}" MATCHES "^baseline_([0-9]+\\.[0-9]+\\.[0-9]+)(_dev)?$")
+        set(_mss_version "${CMAKE_MATCH_1}")
+      endif()
+      if("${_mss_version}" STREQUAL "")
+        execute_process(
+          COMMAND "${_mss_git}" describe --tags --abbrev=0 --match "baseline_*" HEAD
+          WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+          OUTPUT_VARIABLE _mss_tag OUTPUT_STRIP_TRAILING_WHITESPACE
+          ERROR_QUIET RESULT_VARIABLE _mss_tag_rc)
+        if(_mss_tag_rc EQUAL 0
+           AND _mss_tag MATCHES "^baseline_([0-9]+\\.[0-9]+\\.[0-9]+)$")
+          set(_mss_version "${CMAKE_MATCH_1}")
+        endif()
+      endif()
+    endif()
+  endif()
+endif()
+if("${_mss_version}" STREQUAL "")
+  set(_mss_version "0.1.0")
+endif()
+if(NOT _mss_version MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+  message(FATAL_ERROR "Invalid MutScrShare version '${_mss_version}' (expected X.Y.Z)")
+endif()
+message(STATUS "MutScrShare binary version: ${_mss_version}")
+
+project(MutScrShare VERSION ${_mss_version} LANGUAGES CXX)
+
+file(WRITE "${CMAKE_BINARY_DIR}/version.txt" "${PROJECT_VERSION}\n")
+if(NOT "${_mss_git_head}" STREQUAL "" AND EXISTS "${_mss_git_head}")
+  # Switching branches/tags changes .git/HEAD; force CMake to re-evaluate the
+  # binary version on the next build even if no source file changed.
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_mss_git_head}")
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

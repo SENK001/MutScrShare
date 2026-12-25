@@ -17,3 +17,7 @@ CMakeUserPresets.json
 
 # ---- local agent instructions ----
 AGENTS.md
+
+# ---- local package / test artifacts ----
+dist/
+artifacts/

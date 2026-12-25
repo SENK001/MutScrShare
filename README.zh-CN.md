@@ -49,6 +49,18 @@ cmake --build --preset debug
 构建会把运行库 DLL 自动部署到可执行文件旁边，因此
 `build\Release\MutScrShare.exe` 可直接运行（整个目录拷走即可分发）。
 
+二进制版本会自动跟随分支/标签：`baseline_X.Y.Z_dev` 和
+`baseline_X.Y.Z` 标签都会生成版本 `X.Y.Z`（也可用 `-DMUTSCR_VERSION=X.Y.Z`
+显式覆盖）。生成干净的发布 zip：
+
+```powershell
+python scripts/package_release.py
+# dist/MutScrShare-<version>-win64.zip
+```
+
+GitHub Actions（`.github/workflows/ci.yml`）执行 Windows Release 构建、
+确定性测试并上传发布包。
+
 ## 使用
 
 1. 启动 `MutScrShare.exe`。
@@ -98,6 +110,8 @@ src/fec       作用于包流的 Reed-Solomon
 src/protocol  36 字节包头、1164 字节符号、1200 字节数据报
 src/core      ScreenServer / ScreenClient 工作线程
 src/ui        主窗口 + 独立观看窗口
+scripts/      发布打包脚本（package_release.py）
+.github/      GitHub Actions CI
 ```
 
 ## 开源协议

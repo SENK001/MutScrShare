@@ -54,6 +54,10 @@ int main(int argc, char* argv[]) {
     opt.height = h;
     opt.fps = 30;
     opt.bitrate = 4'000'000;
+    const QByteArray encEnv = qgetenv("AUTOTEST_ENC");
+    if (encEnv == "x264") opt.kind = EncoderKind::X264;
+    else if (encEnv == "svtav1") opt.kind = EncoderKind::SvtAv1;
+    else if (encEnv == "amf") opt.kind = EncoderKind::Amf;
     QString err;
     if (!enc.open(opt, &err)) {
         report("encoder open failed: %s\n", qPrintable(err));

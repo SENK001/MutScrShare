@@ -59,6 +59,18 @@ cmake --build --preset debug
 The build deploys the runtime DLLs next to the executables, so
 `build\Release\MutScrShare.exe` runs as-is (copy that folder to distribute it).
 
+The binary version follows the branch/tag automatically: `baseline_X.Y.Z_dev`
+and tags `baseline_X.Y.Z` produce version `X.Y.Z` (override with
+`-DMUTSCR_VERSION=X.Y.Z` if needed). Build the clean release archive with:
+
+```powershell
+python scripts/package_release.py
+# dist/MutScrShare-<version>-win64.zip
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) builds Release, runs deterministic
+tests and uploads the release zip.
+
 ## Usage
 
 1. Start `MutScrShare.exe`.

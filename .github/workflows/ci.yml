@@ -1,0 +1,84 @@
+name: Windows CI
+
+on:
+  push:
+    branches:
+      - main
+      - "baseline_*_dev"
+    tags:
+      - "baseline_*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VCPKG_ROOT: C:\vcpkg
+  VCPKG_DEFAULT_BINARY_CACHE: C:\vcpkg\cache
+
+jobs:
+  build-test:
+    name: Windows x64 build and tests
+    runs-on: windows-latest
+    timeout-minutes: 240
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Cache vcpkg installed tree and binary cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\vcpkg\installed
+            C:\vcpkg\cache
+          key: ${{ runner.os }}-vcpkg-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-vcpkg-
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:VCPKG_ROOT\cache" | Out-Null
+          & "$env:VCPKG_ROOT\vcpkg.exe" install qtbase:x64-windows `
+            "ffmpeg[nvcodec,amf,qsv,svt-av1,dav1d,x264]:x64-windows" `
+            --triplet x64-windows --clean-after-build
+
+      - name: Configure
+        shell: pwsh
+        run: cmake --preset vs2022-x64
+
+      - name: Build Release
+        shell: pwsh
+        run: cmake --build --preset release --parallel 4
+
+      - name: Run deterministic tests
+        shell: pwsh
+        run: |
+          $env:AUTOTEST_ENC = "x264"
+          & .\build\Release\fec_selftest.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\build\Release\regression_tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\build\Release\reassembly_test.exe 640 360 30
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package release
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: python scripts/package_release.py
+
+      - name: Upload Release zip
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MutScrShare-windows-x64-${{ github.sha }}
+          path: dist/*.zip
+          if-no-files-found: error
