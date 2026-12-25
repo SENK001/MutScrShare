@@ -24,7 +24,9 @@ env:
 jobs:
   build-test:
     name: Windows x64 build and tests
-    runs-on: windows-latest
+    # The CMake preset uses the Visual Studio 17 2022 generator; pin the
+    # runner image that provides VS 2022 (windows-latest may move to a newer VS).
+    runs-on: windows-2022
     timeout-minutes: 240
 
     steps:
@@ -39,9 +41,9 @@ jobs:
           path: |
             C:\vcpkg\installed
             C:\vcpkg\cache
-          key: ${{ runner.os }}-vcpkg-${{ hashFiles('.github/workflows/ci.yml') }}
+          key: windows-2022-vcpkg-${{ hashFiles('.github/workflows/ci.yml') }}
           restore-keys: |
-            ${{ runner.os }}-vcpkg-
+            windows-2022-vcpkg-
 
       - name: Install dependencies
         shell: pwsh
