@@ -20,7 +20,8 @@ public:
     MulticastSender& operator=(const MulticastSender&) = delete;
 
     // kData symbols per FEC block, rParity parity symbols per block.
-    void setFec(int kData, int rParity) { fecK_ = kData; fecR_ = rParity; }
+    // Reinitializes the Reed-Solomon codec; returns false for invalid values.
+    bool setFec(int kData, int rParity);
     int  kData() const { return fecK_; }
     int  rParity() const { return fecR_; }
 
@@ -63,6 +64,7 @@ private:
     uint32_t dataSeq_  = 0;  // global data-packet seq
     uint16_t blockId_  = 0;
     uint32_t frameId_  = 0;
+    uint32_t sessionId_ = 1; // distinguishes restarts with a fresh frameId sequence
 
     qint64 datagrams_ = 0;
     qint64 bytes_ = 0;

@@ -13,6 +13,10 @@ constexpr uint8_t  kVersion = 1;
 constexpr int    kHeaderSize    = 36;
 constexpr int    kDatagramSize  = 1200;                  // total payload per UDP datagram
 constexpr uint16_t kSymbolSize  = kDatagramSize - kHeaderSize; // 1164 bytes of symbol payload
+// frameSymbol is a uint16_t; keep every sender/receiver allocation bounded by
+// the same protocol limit instead of trusting the wire frameLen field.
+constexpr uint32_t kMaxFrameSymbols = 60000;
+constexpr uint32_t kMaxFrameBytes   = kMaxFrameSymbols * kSymbolSize;
 
 constexpr uint8_t kTypeData   = 0;
 constexpr uint8_t kTypeParity = 1;
@@ -38,7 +42,7 @@ struct Header {
     uint32_t timestampMs  = 0;   // capture timestamp (ms), used for latency stats
     uint32_t seq          = 0;   // global sequence over DATA packets
     uint16_t blockId      = 0;   // FEC block id (monotonic over stream)
-    uint16_t frameSymbol  = 0;   // absolute symbol index within the frame (DATA)
+    uint16_t frameSymbol  = 0;   // DATA: symbol index; PARITY: first DATA index of the block
     uint8_t  k            = 0;   // number of DATA symbols in this block
     uint8_t  r            = 0;   // number of PARITY symbols for this block (0 => unprotected)
     uint8_t  blockIdx     = 0;   // index within block: DATA 0..k-1, PARITY 0..r-1
@@ -54,5 +58,16 @@ Header      parseHeader(const QByteArray& d);
 void        writeHeader(QByteArray& d, const Header& h); // d must be >= kHeaderSize
 
 inline bool isKeyframe(const Header& h) { return (h.flags & kFlagKeyframe) != 0; }
+
+// A non-zero 24-bit stream/session id packed into the reserved header bytes.
+// Receivers use it to resynchronise immediately when a sender restarts (the
+// frameId starts over at 0), without confusing late packets from the old run.
+inline uint32_t streamSession(const Header& h) {
+    return static_cast<uint32_t>(h.reserved1) | (static_cast<uint32_t>(h.reserved2) << 8);
+}
+inline void setStreamSession(Header& h, uint32_t session) {
+    h.reserved1 = static_cast<uint8_t>(session & 0xFF);
+    h.reserved2 = static_cast<uint16_t>((session >> 8) & 0xFFFF);
+}
 
 } // namespace pkt

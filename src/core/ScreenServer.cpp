@@ -7,6 +7,7 @@
 #include "net/MulticastSender.h"
 
 #include <QDateTime>
+#include <QAbstractSocket>
 #include <QElapsedTimer>
 #include <QNetworkInterface>
 #include <QThread>
@@ -48,15 +49,21 @@ protected:
 
         notify(QString("已打开屏幕 %1x%2").arg(srcW).arg(srcH));
 
-        EncoderOptions eopt;
-        eopt.width  = srcW;
-        eopt.height = srcH;
-        eopt.maxWidth  = settings_.maxWidth;
-        eopt.maxHeight = settings_.maxHeight;
-        eopt.fps       = settings_.fps;
-        eopt.bitrate   = settings_.bitrate;
-        eopt.keyIntervalSec = settings_.keyIntervalSec;
-        eopt.kind      = settings_.encoder;
+        auto makeEncoderOptions = [&](int w, int h) {
+            EncoderOptions opt;
+            opt.width  = w;
+            opt.height = h;
+            opt.maxWidth  = settings_.maxWidth;
+            opt.maxHeight = settings_.maxHeight;
+            opt.fps       = settings_.fps;
+            opt.bitrate   = settings_.bitrate;
+            opt.keyIntervalSec = settings_.keyIntervalSec;
+            opt.kind      = settings_.encoder;
+            return opt;
+        };
+        EncoderOptions eopt = makeEncoderOptions(srcW, srcH);
+        int encoderSrcW = srcW;
+        int encoderSrcH = srcH;
 
         // GPU zero copy first: the desktop texture is converted to NV12 by a
         // D3D11 video processor and encoded straight off the GPU. It only exists
@@ -87,12 +94,17 @@ protected:
                    .arg(encoder.outWidth())
                    .arg(encoder.outHeight()));
 
+        // setFec() rebuilds the Reed-Solomon codec, so configure it before init.
+        if (!sender.setFec(settings_.fecK, settings_.fecR)) {
+            notify("FEC 参数无效");
+            finish(1);
+            return;
+        }
         if (!sender.init(settings_.group, settings_.port, settings_.interfaceIndex, &err)) {
             notify("组播发送初始化失败: " + err);
             finish(1);
             return;
         }
-        sender.setFec(settings_.fecK, settings_.fecR);
         sender.setCodec(packetCodecByte(encoder.codecId()));
         int pacingUs = settings_.pacingUs;
         if (pacingUs <= 0) {
@@ -118,10 +130,13 @@ protected:
 
         // Unicast control channel for on-demand keyframe requests (port + 1).
         ControlServer ctrl;
-        if (ctrl.init(settings_.port + 1, &err))
+        if (settings_.port == 65535) {
+            notify("控制信道不可用(端口 65535 无法保留 +1 端口)");
+        } else if (ctrl.init(static_cast<quint16>(settings_.port + 1), &err)) {
             notify(QString("控制信道: 监听端口 %1").arg(settings_.port + 1));
-        else
+        } else {
             notify("控制信道不可用(无按需关键帧): " + err);
+        }
 
         // Main loop: sleep until the next frame tick, then acquire the
         // accumulated latest desktop frame ONCE (a single GPU readback per
@@ -163,17 +178,31 @@ protected:
         auto rebuildAfterCaptureReset = [&]() {
             if (!encoderDetached) return;
             encoderDetached = false;
+            const int curW = capture.width();
+            const int curH = capture.height();
+            eopt = makeEncoderOptions(curW, curH);
+            encoderSrcW = curW;
+            encoderSrcH = curH;
+            owner_->outW_.store(curW);
+            owner_->outH_.store(curH);
+            bool reopened = false;
             QString gpuErr;
             if (capture.setGpuMode(true) && encoder.openGpu(eopt, capture.device(), &gpuErr)) {
+                reopened = true;
                 notify("GPU 零拷贝已在新的捕获设备上重建");
             } else {
                 capture.setGpuMode(false);
                 QString cpuErr;
-                if (!encoder.open(eopt, &cpuErr)) notify("编码器重开失败: " + cpuErr);
+                if (encoder.open(eopt, &cpuErr)) reopened = true;
+                else notify("编码器重开失败: " + cpuErr);
                 notify("GPU 零拷贝重建失败, 改用 CPU 路径" +
                        (gpuErr.isEmpty() ? QString() : QString(": ") + gpuErr));
             }
-            encoder.forceKeyframe(); // the new encoder must emit an IDR
+            if (reopened) {
+                encoder.forceKeyframe(); // the new encoder must emit an IDR
+            } else {
+                encoderSrcW = encoderSrcH = -1;
+            }
         };
 
 
@@ -233,6 +262,54 @@ protected:
                 if (lastNewFrameLogMs > 0) fpslog::record("capnew", nfNow - lastNewFrameLogMs);
                 lastNewFrameLogMs = nfNow;
                 lastNewFrameMs = nfNow;
+
+                // Display mode / rotation changed while sharing. The capture
+                // targets have already been rebuilt for the new size; rebuild
+                // the encoder too so swscale/VideoProcessor never sees a
+                // buffer with different dimensions than it was configured for.
+                if (w != encoderSrcW || h != encoderSrcH) {
+                    const int oldW = encoderSrcW;
+                    const int oldH = encoderSrcH;
+                    const bool wasGpu = encoder.gpuActive();
+                    if (encoder.isOpen()) encoder.close();
+                    if (wasGpu) capture.setGpuMode(false);
+
+                    eopt = makeEncoderOptions(w, h);
+                    encoderSrcW = w;
+                    encoderSrcH = h;
+                    owner_->outW_.store(w);
+                    owner_->outH_.store(h);
+
+                    bool reopened = false;
+                    if (wasGpu && settings_.gpuZeroCopy && gpuEligible) {
+                        QString gpuErr;
+                        if (capture.setGpuMode(true) &&
+                            encoder.openGpu(eopt, capture.device(), &gpuErr)) {
+                            reopened = true;
+                        } else {
+                            capture.setGpuMode(false);
+                            notify("分辨率变化后 GPU 零拷贝不可用: " +
+                                   (gpuErr.isEmpty() ? QString("未知错误") : gpuErr));
+                        }
+                    } else {
+                        QString cpuErr;
+                        if (encoder.open(eopt, &cpuErr)) {
+                            reopened = true;
+                        } else {
+                            notify("分辨率变化后编码器重开失败: " + cpuErr);
+                        }
+                    }
+                    if (reopened) {
+                        encoder.forceKeyframe();
+                        notify(QString("分辨率变化 %1x%2 -> %3x%4，编码器已重开")
+                                   .arg(oldW).arg(oldH).arg(w).arg(h));
+                    } else {
+                        // For a GPU->CPU fallback the cached frame is still
+                        // GPU-only; wait for the next CPU-mode capture and retry.
+                        encoderSrcW = encoderSrcH = -1;
+                        haveCache = false;
+                    }
+                }
             } else if (st == DxgiScreenCapture::Status::AccessLost) {
                 ++owner_->accessLostRecovers_;
                 notify("桌面会话断开, 尝试重新捕获...");
@@ -382,7 +459,13 @@ ScreenServer::~ScreenServer() { stop(); }
 
 bool ScreenServer::start(const ServerSettings& s, QString* err) {
     if (running_.load()) return true;
-    if (worker_) { worker_->deleteLater(); worker_ = nullptr; }
+    if (s.group.protocol() != QAbstractSocket::IPv4Protocol || !s.group.isMulticast()) {
+        if (err) *err = "组播地址必须是 IPv4 组播地址";
+        return false;
+    }
+    // A failed worker can clear running_ just before it actually returns; join
+    // it before deleteLater so QThread is never destroyed while still running.
+    if (worker_) stop();
 
     settings_ = s;
     running_.store(true);

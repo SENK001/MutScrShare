@@ -2,6 +2,7 @@
 #include "ui/VideoViewWindow.h"
 
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QElapsedTimer>
 #include <QGridLayout>
@@ -149,7 +150,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* netBox = new QGroupBox("组播会话");
     auto* netL = new QGridLayout(netBox);
     groupEdit_ = new QLineEdit(pkt::kDefaultGroup);
-    portSpin_  = new QSpinBox; portSpin_->setRange(1, 65535); portSpin_->setValue(pkt::kDefaultPort);
+    // port + 1 is used by the control channel; 65535 would wrap to 0.
+    portSpin_  = new QSpinBox; portSpin_->setRange(1, 65534); portSpin_->setValue(pkt::kDefaultPort);
     netL->addWidget(new QLabel("组播地址:"), 0, 0);
     netL->addWidget(groupEdit_, 0, 1);
     netL->addWidget(new QLabel("端口:"), 1, 0);
@@ -177,7 +179,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             [this](int code) {
                 if (serverBtn_) serverBtn_->setChecked(false);
                 if (code != 0) log("服务端异常退出");
-                else log("服务端已停止");
             });
     connect(serverBtn_, &QPushButton::clicked, this, &MainWindow::onServerToggle);
 
@@ -187,6 +188,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                 if (clientBtn_) clientBtn_->setChecked(false);
                 if (code != 0) log("客户端异常退出");
                 else log("客户端已停止");
+                if (statusLabel_) statusLabel_->setText("就绪");
             });
     connect(clientBtn_, &QPushButton::clicked, this, &MainWindow::onClientToggle);
 
@@ -218,6 +220,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 }
 
 MainWindow::~MainWindow() = default;
+
+void MainWindow::closeEvent(QCloseEvent* e) {
+    // The viewer is a separate top-level window, so closing the main window
+    // must close it explicitly or the process keeps running with an orphan view.
+    closeViewer();
+    if (client_.running()) client_.stop();
+    if (server_.running()) server_.stop();
+    QMainWindow::closeEvent(e);
+}
 
 // ---------------------------------------------------------------- toggles
 
@@ -254,8 +265,8 @@ void MainWindow::onServerToggle() {
 
 void MainWindow::onClientToggle() {
     if (client_.running()) {
-        closeViewer();
         client_.stop();
+        closeViewer();
         clientBtn_->setChecked(false);
         log("正在停止客户端...");
         return;
@@ -356,7 +367,6 @@ void MainWindow::pullFrame() {
 
     if (!img.isNull()) {
         viewer_->setFrame(img, latencyMs);
-        viewer_->setFps(client_.fpsX10());
         statusLabel_->setText(QString("接收画面 %1x%2   延迟 ~%3 ms")
                                   .arg(img.width()).arg(img.height()).arg(latencyMs));
     }

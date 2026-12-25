@@ -24,6 +24,10 @@ bool ReedSolomon::init(int dataCount, int parityCount) {
 
 void ReedSolomon::encode(const std::vector<std::vector<uint8_t>>& data,
                          std::vector<std::vector<uint8_t>>& parity) {
+    if (!valid() || static_cast<int>(data.size()) != k_) {
+        parity.clear();
+        return;
+    }
     const size_t len = data.empty() ? 0 : data[0].size();
     parity.assign(r_, std::vector<uint8_t>(len, 0));
     for (int i = 0; i < r_; ++i) {

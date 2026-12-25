@@ -16,6 +16,7 @@ class QLineEdit;
 class QTimer;
 class QImage;
 class QPlainTextEdit;
+class QCloseEvent;
 class VideoViewWindow;
 
 class MainWindow : public QMainWindow {
@@ -37,6 +38,10 @@ private:
     void startViewer();
     void closeViewer();
 
+protected:
+    void closeEvent(QCloseEvent* e) override;
+
+private:
     QComboBox*    monitorCombo_  = nullptr;
     QComboBox*    encoderCombo_  = nullptr;
     QComboBox*    srvNetIfCombo_ = nullptr; // share side outgoing interface

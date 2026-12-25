@@ -281,6 +281,41 @@ if(BUILD_CAPTURE_TIMING)
   target_link_libraries(cursor_test PRIVATE Qt6::Core Qt6::Gui d3d11 dxgi)
 endif()
 
+# ---- deterministic protocol / core regression tests (no capture/network ports) ----
+option(BUILD_REGRESSION_TESTS "Build deterministic protocol and core regression tests" OFF)
+if(BUILD_REGRESSION_TESTS)
+  add_executable(regression_tests
+      tests/regression_tests.cpp
+      src/codec/AnnexB.h
+      src/codec/CodecMap.h
+      src/codec/VideoDecoder.h
+      src/codec/VideoDecoder.cpp
+      src/common/ffheaders.h
+      src/common/ThreadQueue.h
+      src/core/ScreenClient.h
+      src/core/ScreenClient.cpp
+      src/fec/Gf256.h
+      src/fec/ReedSolomon.h
+      src/fec/ReedSolomon.cpp
+      src/net/ControlChannel.h
+      src/net/ControlChannel.cpp
+      src/net/MulticastReceiver.h
+      src/net/MulticastReceiver.cpp
+      src/net/MulticastSender.h
+      src/net/MulticastSender.cpp
+      src/protocol/Packet.h
+      src/protocol/Packet.cpp
+  )
+  target_include_directories(regression_tests PRIVATE src ${FFMPEG_INCLUDE_DIRS})
+  set_target_properties(regression_tests PROPERTIES AUTOMOC ON)
+  target_link_libraries(regression_tests PRIVATE
+      Qt6::Core Qt6::Network Qt6::Gui
+      ${FFMPEG_LIBRARIES}
+      d3d11
+      dxgi
+  )
+endif()
+
 
 # ---- TEMP gpu probe ----
 option(BUILD_GPU_PROBE "Build GPU zero-copy probe" OFF)

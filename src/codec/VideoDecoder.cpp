@@ -2,6 +2,7 @@
 
 #include <QDebug>
 
+#include <d3d11.h>
 #include <libavutil/imgutils.h>
 
 namespace {
@@ -12,13 +13,63 @@ QString avErr2(int code) {
     return QString::fromUtf8(buf);
 }
 
+// Can this machine's GPU decode the codec through D3D11? ffmpeg happily opens
+// a D3D11VA decoder even when the driver has no decoder profile for the codec,
+// and the failure then surfaces (or crashes) during the first decode. Asking
+// the D3D11 video device up front keeps us on the software decoder instead.
+bool gpuCanDecode(AVCodecID codecId) {
+    const GUID* profile = nullptr;
+    switch (codecId) {
+        case AV_CODEC_ID_H264: profile = &D3D11_DECODER_PROFILE_H264_VLD_NOFGT; break;
+        case AV_CODEC_ID_HEVC: profile = &D3D11_DECODER_PROFILE_HEVC_VLD_MAIN; break;
+        case AV_CODEC_ID_AV1:  profile = &D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0; break;
+        default: return false;
+    }
+
+    D3D_FEATURE_LEVEL fl{};
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                   D3D11_CREATE_DEVICE_BGRA_SUPPORT |
+                                       D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                                   levels, 2, D3D11_SDK_VERSION, &device, &fl, &context);
+    if (FAILED(hr) || !device) return false;
+
+    ID3D11VideoDevice* videoDev = nullptr;
+    hr = device->QueryInterface(__uuidof(ID3D11VideoDevice), reinterpret_cast<void**>(&videoDev));
+    if (FAILED(hr) || !videoDev) {
+        context->Release();
+        device->Release();
+        return false;
+    }
+
+    bool supported = false;
+    const UINT count = videoDev->GetVideoDecoderProfileCount();
+    for (UINT i = 0; i < count && !supported; ++i) {
+        GUID p{};
+        if (FAILED(videoDev->GetVideoDecoderProfile(i, &p))) continue;
+        if (!IsEqualGUID(p, *profile)) continue;
+        BOOL formatOk = FALSE;
+        if (SUCCEEDED(videoDev->CheckVideoDecoderFormat(&p, DXGI_FORMAT_NV12, &formatOk)))
+            supported = formatOk == TRUE;
+    }
+
+    videoDev->Release();
+    context->Release();
+    device->Release();
+    return supported;
+}
+
 } // namespace
 
 VideoDecoder::VideoDecoder() = default;
 VideoDecoder::~VideoDecoder() { close(); }
 
 static const char* codecName(AVCodecID id) {
-    return id == AV_CODEC_ID_HEVC ? "hevc" : "h264";
+    if (id == AV_CODEC_ID_HEVC) return "hevc";
+    if (id == AV_CODEC_ID_AV1) return "av1";
+    return "h264";
 }
 
 bool VideoDecoder::openWithDevice(AVCodecID codecId, AVHWDeviceType devType, QString* err) {
@@ -53,8 +104,17 @@ bool VideoDecoder::openWithDevice(AVCodecID codecId, AVHWDeviceType devType, QSt
 
 bool VideoDecoder::open(AVCodecID codecId, QString* err, bool preferHw) {
     close();
-    // Try hardware decoders first (D3D11VA is vendor neutral on Windows).
-    if (preferHw && openWithDevice(codecId, AV_HWDEVICE_TYPE_D3D11VA, err)) return true;
+    // Try hardware decoders first (D3D11VA is vendor neutral on Windows), but
+    // only when the GPU really advertises a decoder for this codec.
+    hwNote_.clear();
+    if (preferHw) {
+        if (gpuCanDecode(codecId)) {
+            if (openWithDevice(codecId, AV_HWDEVICE_TYPE_D3D11VA, nullptr)) return true;
+            hwNote_ = "GPU 硬件解码初始化失败";
+        } else {
+            hwNote_ = "GPU 不支持该编码的硬件解码";
+        }
+    }
 
     // Software fallback
     const AVCodec* codec = avcodec_find_decoder(codecId);
@@ -67,7 +127,10 @@ bool VideoDecoder::open(AVCodecID codecId, QString* err, bool preferHw) {
     ctx->thread_count = 1; // avoid frame-threading pool growth / keep latency low
     int r = avcodec_open2(ctx, codec, nullptr);
     if (r < 0) {
-        if (err) *err = QString("software %1 decoder open failed: %2").arg(codecName(codecId)).arg(avErr2(r));
+        const QString prefix = hwNote_.isEmpty() ? QString() : hwNote_ + "; ";
+        if (err) *err = prefix + QString("software %1 decoder open failed: %2")
+                                    .arg(codecName(codecId))
+                                    .arg(avErr2(r));
         avcodec_free_context(&ctx);
         return false;
     }
@@ -83,6 +146,8 @@ void VideoDecoder::close() {
     if (deviceRef_) av_buffer_unref(&deviceRef_);
     deviceRef_ = nullptr;
     if (swsRgb_) { sws_freeContext(swsRgb_); swsRgb_ = nullptr; }
+    swsRgbW_ = swsRgbH_ = 0;
+    swsRgbFmt_ = AV_PIX_FMT_NONE;
     if (swFrame_) { av_frame_free(&swFrame_); swFrame_ = nullptr; }
     usingHw_ = false;
 }
@@ -163,16 +228,29 @@ VideoDecoder::Result VideoDecoder::decode(const QByteArray& au) {
         // Convert into a QImage that owns its own buffer (avoids manual
         // allocation/cleanup entirely).
         QImage img(w, h, QImage::Format_RGB32);
+        if (img.isNull()) {
+            res.error = true;
+            av_frame_unref(frame);
+            continue;
+        }
 
-        if (!swsRgb_ || swsRgbW_ != w || swsRgbH_ != h) {
+        if (!swsRgb_ || swsRgbW_ != w || swsRgbH_ != h || swsRgbFmt_ != srcPix) {
             if (swsRgb_) { sws_freeContext(swsRgb_); swsRgb_ = nullptr; }
             swsRgb_ = sws_getContext(w, h, srcPix, w, h, AV_PIX_FMT_RGB32, SWS_BILINEAR, nullptr, nullptr, nullptr);
             swsRgbW_ = w; swsRgbH_ = h;
+            swsRgbFmt_ = swsRgb_ ? srcPix : AV_PIX_FMT_NONE;
         }
-        if (swsRgb_) {
-            uint8_t* dst[1] = {img.bits()};
-            int dstStride[1] = {static_cast<int>(img.bytesPerLine())};
-            sws_scale(swsRgb_, sw->data, sw->linesize, 0, h, dst, dstStride);
+        if (!swsRgb_) {
+            res.error = true;
+            av_frame_unref(frame);
+            continue;
+        }
+        uint8_t* dst[1] = {img.bits()};
+        int dstStride[1] = {static_cast<int>(img.bytesPerLine())};
+        if (sws_scale(swsRgb_, sw->data, sw->linesize, 0, h, dst, dstStride) < 0) {
+            res.error = true;
+            av_frame_unref(frame);
+            continue;
         }
 
         res.decoded = true;

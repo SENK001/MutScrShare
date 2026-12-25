@@ -48,7 +48,10 @@ public:
     };
     Stats stats() const;
 
-    QString decodeBackend() const { return QString::fromStdString(decodeBackend_); }
+    QString decodeBackend() const {
+        QMutexLocker lock(&backendMutex_);
+        return QString::fromStdString(decodeBackend_);
+    }
 
     // Current decode frame rate, fixed point (fps * 10).
     qint64 fpsX10() const { return fpsX10_.load(); }
@@ -86,7 +89,9 @@ private:
     std::atomic<qint64> lastFrameBytes_{0};
     std::atomic<qint64> fpsX10_{0};
     std::atomic<bool>   needKeyframe_{false}; // decode error -> ask server for IDR
+    std::atomic<bool>   stopNotified_{false};
     std::string decodeBackend_;
+    mutable QMutex backendMutex_;
 
     // latest-frame slot (decode worker writes, GUI thread reads)
     QMutex   latestMutex_;

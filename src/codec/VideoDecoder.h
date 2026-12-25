@@ -30,6 +30,10 @@ public:
     Result decode(const QByteArray& au);
 
     QString hwBackend() const { return hwBackend_; }
+    bool isHardware() const { return usingHw_; }
+
+    // Reason the decoder fell back to software (empty when not applicable).
+    QString hwNote() const { return hwNote_; }
 
 private:
     bool openWithDevice(AVCodecID codecId, AVHWDeviceType devType, QString* err);
@@ -39,7 +43,9 @@ private:
     SwsContext*      swsRgb_ = nullptr;
     int              swsRgbW_ = 0;
     int              swsRgbH_ = 0;
+    AVPixelFormat    swsRgbFmt_ = AV_PIX_FMT_NONE;
     AVFrame*         swFrame_ = nullptr; // reusable software frame for hw download
     QString          hwBackend_;
+    QString          hwNote_;
     bool             usingHw_ = false;
 };

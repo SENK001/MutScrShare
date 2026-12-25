@@ -176,16 +176,20 @@ int main(int argc, char* argv[]) {
     const QByteArray delayEnv = qgetenv("AUTOTEST_CLIENT_DELAY"); // ms
     const int clientDelayMs = delayEnv.isEmpty() ? 0 : delayEnv.toInt();
 
-    if (!server.start(ss, &err)) std::fprintf(stderr, "[fatal] server start: %s\n", qPrintable(err));
+    const bool serverStarted = server.start(ss, &err);
+    if (!serverStarted) std::fprintf(stderr, "[fatal] server start: %s\n", qPrintable(err));
     const bool noClient = qgetenv("AUTOTEST_NOCLIENT") == "1";
+    bool clientStarted = true;
     if (noClient) {
         QTimer::singleShot(seconds * 1000, [&] { server.stop(); app.quit(); });
     } else if (clientDelayMs <= 0) {
-        if (!client.start(cs, &err)) std::fprintf(stderr, "[fatal] client start: %s\n", qPrintable(err));
+        clientStarted = client.start(cs, &err);
+        if (!clientStarted) std::fprintf(stderr, "[fatal] client start: %s\n", qPrintable(err));
     } else {
         QTimer::singleShot(clientDelayMs, [&] {
             QString e2;
-            if (!client.start(cs, &e2))
+            clientStarted = client.start(cs, &e2);
+            if (!clientStarted)
                 std::fprintf(stderr, "[fatal] client start: %s\n", qPrintable(e2));
         });
     }
@@ -205,11 +209,11 @@ int main(int argc, char* argv[]) {
     pullTimer.start(5);
 
     // synthetic control-channel check: ask the server for a keyframe
-    if (qgetenv("AUTOTEST_CTRL_TEST") == "1") {
+    if (qgetenv("AUTOTEST_CTRL_TEST") == "1" && ss.port != 65535) {
         QTimer::singleShot(3000, [&] {
             ControlClient c;
             c.send(QHostAddress(QStringLiteral("127.0.0.1")),
-                   static_cast<quint16>(6007 + 1), ctrl::RequestKeyframe);
+                   static_cast<quint16>(ss.port + 1), ctrl::RequestKeyframe);
             std::fprintf(stderr, "[ctrl] sent synthetic keyframe request\n");
         });
     }
@@ -235,5 +239,55 @@ int main(int argc, char* argv[]) {
                  (long long)ct.drops, (long long)client.displayedFrames(),
                  (long long)ct.lastLatencyMs);
     std::fflush(stderr);
-    return rc;
+
+    int failures = 0;
+    if (!serverStarted) ++failures;
+    if (!noClient && !clientStarted) ++failures;
+    if (st.framesEncoded <= 0) {
+        std::fprintf(stderr, "[fail] server encoded no frames\n");
+        ++failures;
+    }
+    if (st.datagramsSent <= 0) {
+        std::fprintf(stderr, "[fail] server sent no datagrams\n");
+        ++failures;
+    }
+    if (st.sendErrors != 0) {
+        std::fprintf(stderr, "[fail] server send errors=%lld\n", (long long)st.sendErrors);
+        ++failures;
+    }
+    if (!noClient) {
+        const bool noDecode = qgetenv("AUTOTEST_NODECODE") == "1";
+        if (ct.packetsReceived <= 0) {
+            std::fprintf(stderr, "[fail] client received no packets\n");
+            ++failures;
+        }
+        if (ct.framesDelivered <= 0) {
+            std::fprintf(stderr, "[fail] client delivered no frames\n");
+            ++failures;
+        }
+        if (ct.drops != 0) {
+            std::fprintf(stderr, "[fail] client drops=%lld (expected 0 on loopback)\n",
+                         (long long)ct.drops);
+            ++failures;
+        }
+        if (!noDecode) {
+            if (ct.framesDecoded <= 0) {
+                std::fprintf(stderr, "[fail] client decoded no frames\n");
+                ++failures;
+            }
+            if (ct.decodeErrors != 0) {
+                std::fprintf(stderr, "[fail] client decode errors=%lld\n",
+                             (long long)ct.decodeErrors);
+                ++failures;
+            }
+            const qint64 shutdownBacklog = qMax<qint64>(4, ct.framesDelivered / 20);
+            if (ct.framesDecoded + shutdownBacklog < ct.framesDelivered) {
+                std::fprintf(stderr, "[fail] decoded %lld of %lld delivered frames\n",
+                             (long long)ct.framesDecoded, (long long)ct.framesDelivered);
+                ++failures;
+            }
+        }
+    }
+    std::fprintf(stderr, "[verdict] %s\n", failures == 0 ? "PASS" : "FAIL");
+    return failures == 0 ? (rc == 0 ? 0 : 2) : 1;
 }

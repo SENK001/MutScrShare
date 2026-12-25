@@ -43,45 +43,6 @@ static const SwBackend kSwBackends[] = {
     {"libx264",  EncoderKind::X264, "libx264 (software)", AV_PIX_FMT_YUV420P, AV_CODEC_ID_H264},
 };
 
-// Extract parameter-set NAL units from an Annex-B access unit.
-// H.264: SPS(7)/PPS(8);  HEVC: VPS(32)/SPS(33)/PPS(34).
-// Hardware encoders often only emit them on the very first keyframe, so we
-// cache them and re-prepend them to every later keyframe (a mid-stream client
-// needs them to start decoding).
-static QByteArray extractSpsPps(const QByteArray& au, AVCodecID codecId) {
-    static const bool dbg = [] { const char* v = getenv("AUTOTEST_DEBUG"); return v && *v; }();
-    QByteArray out;
-    const int n = au.size();
-    int i = 0;
-    while (i + 4 <= n) {
-        // 4-byte start code (toAnnexB always emits 00 00 00 01)
-        if ((unsigned char)au.at(i) == 0 && (unsigned char)au.at(i + 1) == 0 &&
-            (unsigned char)au.at(i + 2) == 0 && (unsigned char)au.at(i + 3) == 1) {
-            const int nalStart = i + 4;
-            if (nalStart >= n) break;
-            const uint8_t b = static_cast<uint8_t>(au.at(nalStart));
-            const bool isParam = (codecId == AV_CODEC_ID_HEVC)
-                                     ? ((b >> 1) & 0x3F) == 32 || ((b >> 1) & 0x3F) == 33 ||
-                                           ((b >> 1) & 0x3F) == 34
-                                     : (b & 0x1F) == 7 || (b & 0x1F) == 8;
-            int j = nalStart;
-            while (j + 4 <= n) {
-                if ((unsigned char)au.at(j) == 0 && (unsigned char)au.at(j + 1) == 0 &&
-                    (unsigned char)au.at(j + 2) == 0 && (unsigned char)au.at(j + 3) == 1)
-                    break;
-                ++j;
-            }
-            if (isParam) out.append(au.constData() + i, j - i);
-            i = j;
-        } else {
-            ++i;
-        }
-    }
-    if (dbg && codecId == AV_CODEC_ID_HEVC && !out.isEmpty())
-        fprintf(stderr, "[enc] cached HEVC params %d bytes\n", static_cast<int>(out.size()));
-    return out;
-}
-
 // Low-latency tuning per vendor. Unknown options are ignored.
 void VideoEncoder::applyEncoderTuning(AVCodecContext* ctx, const char* name) {
     if (!ctx->priv_data) return;
@@ -456,6 +417,11 @@ bool VideoEncoder::encodeFrame(const uint8_t* bgra, int srcLinesize, EncodedFram
     }
 
     // BGRA -> software frame (yuv420p / NV12) with scaling
+    const int writable = av_frame_make_writable(swFrame_);
+    if (writable < 0) {
+        if (err) *err = "av_frame_make_writable: " + avErr(writable);
+        return false;
+    }
     const uint8_t* srcSlice[1] = {bgra};
     int srcStride[1] = {srcLinesize};
     sws_scale(sws_, srcSlice, srcStride, 0, srcH_, swFrame_->data, swFrame_->linesize);
@@ -493,13 +459,20 @@ bool VideoEncoder::encodeFrame(const uint8_t* bgra, int srcLinesize, EncodedFram
 
 // Pull at most one access unit out of the encoder.
 bool VideoEncoder::drainPacket(EncodedFrame& out, QString* err) {
-    (void)err;
     AVPacket* pkt = av_packet_alloc();
+    if (!pkt) {
+        if (err) *err = "av_packet_alloc failed";
+        return false;
+    }
     bool sawPkt = false;
     while (true) {
         int r = avcodec_receive_packet(codecCtx_, pkt);
         if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) break;
-        if (r < 0) break;
+        if (r < 0) {
+            if (err) *err = "avcodec_receive_packet: " + avErr(r);
+            av_packet_free(&pkt);
+            return false;
+        }
         if (codecId_ == AV_CODEC_ID_AV1) {
             // AV1 has no Annex-B format and no SPS/PPS: forward the OBUs as-is
             // (each keyframe carries its own sequence header).
@@ -511,7 +484,8 @@ bool VideoEncoder::drainPacket(EncodedFrame& out, QString* err) {
         if (out.keyframe) {
             keyframes_.fetch_add(1);
             if (codecId_ != AV_CODEC_ID_AV1) {
-                const QByteArray sps = extractSpsPps(out.data, codecId_);
+                const QByteArray sps =
+                    extractParameterSets(out.data, codecId_ == AV_CODEC_ID_HEVC);
                 if (!sps.isEmpty()) {
                     spsPps_ = sps; // refresh (may change on resolution change)
                 } else if (!spsPps_.isEmpty()) {

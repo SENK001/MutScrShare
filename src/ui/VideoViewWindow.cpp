@@ -59,6 +59,7 @@ VideoViewWindow::VideoViewWindow(QWidget* parent) : QWidget(parent) {
 void VideoViewWindow::setFrame(const QImage& img, quint32 latencyMs) {
     latencyMs_ = latencyMs;
     if (img.isNull()) {
+        lastImage_ = QImage();
         frameScaled_ = QPixmap();
         update();
         return;

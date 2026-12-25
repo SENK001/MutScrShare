@@ -208,6 +208,7 @@ bool DxgiScreenCapture::openByDeviceName(const QString& deviceName, QString* err
 
 bool DxgiScreenCapture::createStaging(int w, int h) {
     staging_.Reset();
+    stagingW_ = stagingH_ = 0;
     D3D11_TEXTURE2D_DESC td{};
     td.Width          = static_cast<UINT>(w);
     td.Height         = static_cast<UINT>(h);
@@ -222,6 +223,8 @@ bool DxgiScreenCapture::createStaging(int w, int h) {
         setError("CreateTexture2D (staging) failed " + hresultToString(hr));
         return false;
     }
+    stagingW_ = w;
+    stagingH_ = h;
     return true;
 }
 
@@ -291,7 +294,12 @@ DxgiScreenCapture::Status DxgiScreenCapture::capture(int timeoutMs, QByteArray& 
         // mode change without access-lost; recreate targets and skip this frame
         width_  = static_cast<int>(desc.Width);
         height_ = static_cast<int>(desc.Height);
-        const bool ok = gpuMode_ ? createGpuFrame(width_, height_) : createStaging(width_, height_);
+        // Keep the CPU staging target in sync even while GPU mode is active:
+        // a later GPU failure can switch this capture to the CPU path without
+        // reopening the duplication.
+        const bool ok =
+            gpuMode_ ? (createGpuFrame(width_, height_) && createStaging(width_, height_))
+                     : createStaging(width_, height_);
         if (!ok) {
             return Status::Error;
         }
@@ -345,6 +353,13 @@ DxgiScreenCapture::Status DxgiScreenCapture::capture(int timeoutMs, QByteArray& 
 }
 
 bool DxgiScreenCapture::setGpuMode(bool on) {
+    if (!on && width_ > 0 && height_ > 0 &&
+        (!staging_ || stagingW_ != width_ || stagingH_ != height_)) {
+        if (!createStaging(width_, height_)) {
+            gpuMode_ = false;
+            return false;
+        }
+    }
     gpuMode_ = on;
     if (on && width_ > 0 && height_ > 0 && !createGpuFrame(width_, height_)) {
         gpuMode_ = false;
@@ -541,6 +556,7 @@ void DxgiScreenCapture::close() {
     gpuFrame_.Reset();
     cursorStage_.Reset();
     cursorStageW_ = cursorStageH_ = 0;
+    stagingW_ = stagingH_ = 0;
     context_.Reset();
     device_.Reset();
     deviceReady_ = false;

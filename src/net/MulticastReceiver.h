@@ -6,7 +6,9 @@
 #include <atomic>
 #include <cstdint>
 
+#include <deque>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "common/ThreadQueue.h"
@@ -95,6 +97,11 @@ private:
     void insertSymbol(uint32_t frameId, uint16_t frameSymbol, const uint8_t* padded,
                       ThreadQueue<ReceivedFrame>& out);
     void deliverFrame(FrameState& f, ThreadQueue<ReceivedFrame>& out);
+    void deliverEligible(FrameState& f, ThreadQueue<ReceivedFrame>& out);
+    FrameState* frameFor(const pkt::Header& h);
+    bool resetForNewStreamIfNeeded(const pkt::Header& h);
+    void resetAssemblyState();
+    void rememberCompletedBlock(uint16_t id);
     void sweep(ThreadQueue<ReceivedFrame>& out);
     ReedSolomon& rsFor(int k, int r);
 
@@ -107,10 +114,14 @@ private:
     std::unordered_map<uint16_t, BlockState> blocks_;
     std::unordered_map<uint32_t, FrameState> frames_;
     std::vector<uint32_t>  evictedFrameIds_;      // recently delivered frame ids
+    std::deque<uint16_t>   completedBlockOrder_;  // recently finalized/timed-out blocks
+    std::unordered_set<uint16_t> completedBlocks_;
 
     bool     synced_ = false;         // have we decoded a keyframe yet
     uint32_t lastDeliveredFrameId_ = 0;
+    qint64   lastDeliveredMs_ = 0;
     uint32_t newestAssembledFrameId_ = 0; // highest frameId whose symbols we accepted
+    uint32_t sessionId_ = 0;
 
     // small RS cache keyed by (k<<8|r)
     std::unordered_map<int, ReedSolomon> rsCache_;

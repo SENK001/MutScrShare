@@ -23,7 +23,8 @@ public:
 
     int dataCount() const { return k_; }
     int parityCount() const { return r_; }
-    bool valid() const { return k_ > 0 && r_ > 0 && k_ + r_ <= 255; }
+    // r == 0 is the protocol's explicit "unprotected" configuration.
+    bool valid() const { return k_ > 0 && r_ >= 0 && k_ + r_ <= 255; }
 
     // data   : k_ symbols of length symbolBytes each
     // parity : r_ output symbols of length symbolBytes each (pre-sized)

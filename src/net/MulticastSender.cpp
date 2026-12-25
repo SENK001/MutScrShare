@@ -4,6 +4,7 @@
 
 #include <QAbstractSocket>
 #include <QNetworkInterface>
+#include <QRandomGenerator>
 #include <QThread>
 #include <QUdpSocket>
 #include <QVariant>
@@ -12,12 +13,30 @@
 #include <chrono>
 #include <vector>
 
-MulticastSender::MulticastSender() = default;
+MulticastSender::MulticastSender() {
+    sessionId_ = QRandomGenerator::global()->generate() & 0xFFFFFFu;
+    if (sessionId_ == 0) sessionId_ = 1;
+}
 MulticastSender::~MulticastSender() { close(); }
+
+bool MulticastSender::setFec(int kData, int rParity) {
+    ReedSolomon next;
+    if (!next.init(kData, rParity)) return false;
+    fecK_ = kData;
+    fecR_ = rParity;
+    rs_ = std::move(next);
+    rsReady_ = true;
+    return true;
+}
 
 bool MulticastSender::init(const QHostAddress& group, quint16 port, int interfaceIndex,
                            QString* err) {
     close();
+    rsReady_ = false;
+    if (group.protocol() != QAbstractSocket::IPv4Protocol || !group.isMulticast()) {
+        if (err) *err = "invalid IPv4 multicast group";
+        return false;
+    }
     if (!rs_.init(fecK_, fecR_)) {
         if (err) *err = "invalid FEC parameters";
         return false;
@@ -66,9 +85,12 @@ static QByteArray makeDatagram(const pkt::Header& h, const uint8_t* payload) {
 int MulticastSender::buildFrameDatagrams(const QByteArray& annexB, uint32_t timestampMs,
                                          bool keyframe, std::vector<QByteArray>& out) {
     out.clear();
-    if (!rsReady_ && !rs_.valid()) rs_.init(fecK_, fecR_);
+    if (!rsReady_) {
+        if (!rs_.init(fecK_, fecR_)) return 0;
+        rsReady_ = true;
+    }
     const int total = annexB.size();
-    if (total <= 0) return 0;
+    if (total <= 0 || total > static_cast<int>(pkt::kMaxFrameBytes)) return 0;
 
     const uint32_t frameId = frameId_++;
     const uint32_t frameLen = static_cast<uint32_t>(total);
@@ -86,12 +108,23 @@ int MulticastSender::buildFrameDatagrams(const QByteArray& annexB, uint32_t time
                           const std::vector<uint16_t>& frameSymPos,
                           uint8_t k, uint8_t r) {
         std::vector<std::vector<uint8_t>> parity;
-        if (r > 0) rs_.encode(dataSym, parity);
+        if (r > 0) {
+            ReedSolomon blockRs;
+            ReedSolomon* coder = &rs_;
+            if (static_cast<int>(dataSym.size()) != fecK_ ||
+                static_cast<int>(r) != fecR_) {
+                if (!blockRs.init(static_cast<int>(dataSym.size()), static_cast<int>(r)))
+                    return;
+                coder = &blockRs;
+            }
+            coder->encode(dataSym, parity);
+        }
         for (size_t d = 0; d < dataSym.size(); ++d) {
             pkt::Header h;
             h.type = pkt::kTypeData;
             h.flags = keyFlag;
             h.codec = codec_;
+            pkt::setStreamSession(h, sessionId_);
             h.frameId = frameId;
             h.timestampMs = timestampMs;
             h.seq = dataSeq_++;
@@ -109,9 +142,15 @@ int MulticastSender::buildFrameDatagrams(const QByteArray& annexB, uint32_t time
             for (size_t p = 0; p < parity.size(); ++p) {
                 pkt::Header h;
                 h.type = pkt::kTypeParity;
+                h.flags = keyFlag;
+                h.codec = codec_;
+                pkt::setStreamSession(h, sessionId_);
                 h.frameId = frameId;
                 h.timestampMs = timestampMs;
                 h.blockId = blockId_;
+                // Lets the receiver recognise a block even when parity arrives
+                // before any DATA packet for that block.
+                h.frameSymbol = frameSymPos.empty() ? 0 : frameSymPos[0];
                 h.k = k;
                 h.r = r;
                 h.blockIdx = static_cast<uint8_t>(p);
@@ -158,7 +197,10 @@ int MulticastSender::buildFrameDatagrams(const QByteArray& annexB, uint32_t time
             idxb[d] = static_cast<uint8_t>(d);
             fpos[d] = static_cast<uint16_t>(fi);
         }
-        flushBlock(ds, lens, idxb, fpos, static_cast<uint8_t>(remain), 0);
+        // Protect the tail block too. Small delta frames are often just one
+        // partial block; leaving r=0 made FEC useless for them.
+        flushBlock(ds, lens, idxb, fpos, static_cast<uint8_t>(remain),
+                   static_cast<uint8_t>(fecR_));
     }
     return sent;
 }

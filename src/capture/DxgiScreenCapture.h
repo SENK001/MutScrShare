@@ -95,6 +95,7 @@ private:
     ComPtr<ID3D11DeviceContext>   context_;
     ComPtr<IDXGIOutputDuplication>      duplication_;
     ComPtr<ID3D11Texture2D>       staging_;
+    int                           stagingW_ = 0, stagingH_ = 0;
 
     // GPU path resources
     bool                          gpuMode_ = false;

@@ -85,6 +85,7 @@ Stand-alone executables (no CTest), built next to the app:
 | Executable | What it covers |
 |---|---|
 | `fec_selftest` | Reed-Solomon encoder/decoder |
+| `regression_tests` | deterministic protocol/FEC/out-of-order/restart/parser/client lifecycle regressions |
 | `pipeline_selftest` | real capture → encode → multicast loopback → decode |
 | `reassembly_test [w] [h] [lossPct]` | deterministic FEC/reassembly/decode (defaults 1280×720, 30 % loss) |
 | `headless_autotest [seconds]` | full server + client loopback, the main regression check |

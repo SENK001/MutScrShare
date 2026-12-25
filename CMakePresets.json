@@ -23,6 +23,7 @@
         "BUILD_PIPELINE_SELFTEST": "ON",
         "BUILD_HEADLESS_AUTOTEST": "ON",
         "BUILD_REASSEMBLY_TEST": "ON",
+        "BUILD_REGRESSION_TESTS": "ON",
         "BUILD_CAPTURE_TIMING": "ON"
       }
     }

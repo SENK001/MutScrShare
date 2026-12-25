@@ -1,5 +1,6 @@
 #include <QCoreApplication>
 #include <QImage>
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -10,6 +11,7 @@
 #include "codec/VideoEncoder.h"
 #include "net/MulticastReceiver.h"
 #include "net/MulticastSender.h"
+#include "protocol/Packet.h"
 
 static int failures = 0;
 
@@ -138,11 +140,15 @@ int main(int argc, char* argv[]) {
         for (size_t i = 0; i < aus.size(); ++i) {
             std::vector<QByteArray> dgs;
             sender.buildFrameDatagrams(aus[i], static_cast<uint32_t>(i * 33), isKey[i], dgs);
-            // drop the first 4 DATA datagrams of each frame (recoverable via the
-            // 4 parity symbols of a full block; leaves keyframe tail intact)
-            for (size_t j = 0; j < dgs.size(); ++j) {
-                if (j < 4) continue;
-                recv.injectDatagram(dgs[j], q);
+            // Drop up to 2 DATA symbols in every block (including tail blocks),
+            // always leaving at least one DATA packet so the block exists.
+            for (const auto& dg : dgs) {
+                const pkt::Header h = pkt::parseHeader(dg);
+                if (h.type == pkt::kTypeData) {
+                    const int lose = std::min(2, std::max(0, int(h.k) - 1));
+                    if (h.blockIdx < lose) continue;
+                }
+                recv.injectDatagram(dg, q);
             }
         }
 
@@ -151,6 +157,18 @@ int main(int argc, char* argv[]) {
         while (q.pop(rf, 0)) ++delivered;
         report("lossy: delivered=%d recovered=%d drops=%d\n",
                delivered, (int)recv.dataRecovered(), (int)recv.drops());
+        if (delivered != (int)aus.size()) {
+            ++failures;
+            report("FAIL: FEC did not recover every block / frame\n");
+        }
+        if (recv.dataRecovered() <= 0) {
+            ++failures;
+            report("FAIL: no symbols were recovered in the lossy case\n");
+        }
+        if (recv.drops() != 0) {
+            ++failures;
+            report("FAIL: recoverable losses were counted as dropped frames\n");
+        }
 
         // decode the recovered frames to verify FEC recovery produced valid data
         VideoDecoder dec3;
@@ -159,13 +177,17 @@ int main(int argc, char* argv[]) {
         MulticastReceiver recv3;
         recv3.resetForTest();
         ThreadQueue<ReceivedFrame> q3(64);
+        MulticastSender s3; s3.setFec(16, 4);
         for (size_t i = 0; i < aus.size(); ++i) {
             std::vector<QByteArray> dgs;
-            MulticastSender s3; s3.setFec(16, 4);
             s3.buildFrameDatagrams(aus[i], 0, isKey[i], dgs);
-            for (size_t j = 0; j < dgs.size(); ++j) {
-                if (j < 4) continue; // same loss pattern
-                recv3.injectDatagram(dgs[j], q3);
+            for (const auto& dg : dgs) {
+                const pkt::Header h = pkt::parseHeader(dg);
+                if (h.type == pkt::kTypeData) {
+                    const int lose = std::min(2, std::max(0, int(h.k) - 1));
+                    if (h.blockIdx < lose) continue;
+                }
+                recv3.injectDatagram(dg, q3);
             }
         }
         ReceivedFrame r3;
@@ -175,7 +197,10 @@ int main(int argc, char* argv[]) {
             else if (r.error) ++derr;
         }
         report("lossy decode: decoded=%d errors=%d\n", decoded, derr);
-        if (decoded == 0) { ++failures; report("FAIL: recovered frames did not decode\n"); }
+        if (decoded != delivered || derr != 0) {
+            ++failures;
+            report("FAIL: recovered frames did not all decode cleanly\n");
+        }
     }
 
     // --- random loss injection (fixed seed) to reproduce real-network behavior ---
@@ -199,8 +224,9 @@ int main(int argc, char* argv[]) {
         int delivered = 0;
         ReceivedFrame rf;
         while (q.pop(rf, 0)) ++delivered;
-        report("random-loss: delivered=%d recovered=%d drops=%d\n",
-               delivered, (int)recv.dataRecovered(), (int)recv.drops());
+        report("random-loss: delivered=%d recovered=%d drops=%d%s\n",
+               delivered, (int)recv.dataRecovered(), (int)recv.drops(),
+               lossPct <= 10 ? "" : " (informational above 10% loss)");
 
         // decode delivered frames and report error bytes for the first error
         VideoDecoder dec4;
@@ -209,10 +235,10 @@ int main(int argc, char* argv[]) {
         MulticastReceiver recv4;
         recv4.resetForTest();
         ThreadQueue<ReceivedFrame> q4(64);
+        MulticastSender s4; s4.setFec(16, 4);
         std::mt19937 rng2(12345);
         for (size_t i = 0; i < aus.size(); ++i) {
             std::vector<QByteArray> dgs;
-            MulticastSender s4; s4.setFec(16, 4);
             s4.buildFrameDatagrams(aus[i], 0, isKey[i], dgs);
             for (size_t j = 0; j < dgs.size(); ++j) {
                 if ((rng2() % 100u) < static_cast<unsigned>(lossPct)) continue;
@@ -234,10 +260,17 @@ int main(int argc, char* argv[]) {
             }
         }
         report("random-loss decode: decoded=%d errors=%d\n", decoded, derr);
+        // At 30% independent packet loss a 4-parity block cannot guarantee a
+        // multi-block keyframe; use the deterministic lossy section above for
+        // the hard FEC assertions. Still check milder caller-selected rates.
+        if (lossPct <= 10) {
+            if (delivered <= 0) {
+                ++failures;
+                report("FAIL: mild random loss delivered no frames\n");
+            }
+        }
     }
 
     report(failures == 0 ? "REASSEMBLY TEST PASSED\n" : "REASSEMBLY TEST FAILED\n");
     return failures == 0 ? 0 : 1;
 }
-
-

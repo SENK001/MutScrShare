@@ -8,7 +8,7 @@
 template <typename T>
 class ThreadQueue {
 public:
-    explicit ThreadQueue(size_t capacity) : capacity_(capacity) {}
+    explicit ThreadQueue(size_t capacity) : capacity_(capacity ? capacity : 1) {}
     ThreadQueue(const ThreadQueue&) = delete;
     ThreadQueue& operator=(const ThreadQueue&) = delete;
 
@@ -30,7 +30,9 @@ public:
         {
             std::lock_guard<std::mutex> g(m_);
             q_.clear();
+            closed_ = false;
         }
+        notEmpty_.notify_all();
         notFull_.notify_all();
     }
 
@@ -57,6 +59,7 @@ public:
         bool dropped = false;
         {
             std::lock_guard<std::mutex> g(m_);
+            if (closed_) return false;
             if (q_.size() >= capacity_) {
                 q_.pop_front();
                 dropped = true;

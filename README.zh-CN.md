@@ -71,6 +71,7 @@ cmake --build --preset debug
 | 可执行文件 | 覆盖内容 |
 |---|---|
 | `fec_selftest` | Reed-Solomon 编解码 |
+| `regression_tests` | 确定性协议/FEC/乱序/重启重同步/解析/客户端生命周期回归 |
 | `pipeline_selftest` | 真实采集 → 编码 → 组播回环 → 解码 |
 | `reassembly_test [宽] [高] [丢包率]` | 确定性 FEC/重组/解码（默认 1280×720、30% 丢包） |
 | `headless_autotest [秒数]` | 完整服务端+客户端回环，主要回归手段 |
@@ -85,7 +86,7 @@ cmake --build --preset debug
   `mcif`、`gpu`、`ontop`、`fullscreen`、`wda` 等）
 
 健康的 `headless_autotest` 结果应为 `delivered == decoded`、`drops=0`，1080p 下端到端
-延迟约 13–30 ms。
+延迟约 13–30 ms；不符合这些条件时进程返回非零退出码。
 
 ## 目录结构
 

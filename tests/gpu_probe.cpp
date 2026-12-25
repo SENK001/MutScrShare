@@ -126,6 +126,7 @@ int main() {
     // ---- ffmpeg device + frames context adopting OUR NV12 texture ---------
     AVBufferRef* devRef = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
     auto* devCtx = reinterpret_cast<AVHWDeviceContext*>(devRef->data);
+    device.Get()->AddRef(); // ffmpeg takes ownership and releases it on uninit
     reinterpret_cast<AVD3D11VADeviceContext*>(devCtx->hwctx)->device = device.Get();
     check(av_hwdevice_ctx_init(devRef) >= 0, "av_hwdevice_ctx_init (external device)");
     std::printf("       device_hwctx->BindFlags=0x%x MiscFlags=0x%x\n", (unsigned)reinterpret_cast<AVD3D11VADeviceContext*>(reinterpret_cast<AVHWDeviceContext*>(devRef->data)->hwctx)->BindFlags, (unsigned)reinterpret_cast<AVD3D11VADeviceContext*>(reinterpret_cast<AVHWDeviceContext*>(devRef->data)->hwctx)->MiscFlags);
@@ -138,6 +139,7 @@ int main() {
     fctx->height = H;
     fctx->initial_pool_size = 1;
     auto* fh = reinterpret_cast<AVD3D11VAFramesContext*>(fctx->hwctx);
+    nv12[0]->AddRef(); // frames context owns/releases this texture on uninit
     fh->texture = nv12[0].Get(); // adopt one texture so the context initialises
     const int fr = av_hwframe_ctx_init(framesRef);
     check(fr >= 0, "av_hwframe_ctx_init with user-provided NV12 texture");
