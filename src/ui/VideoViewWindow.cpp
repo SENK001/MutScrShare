@@ -30,7 +30,7 @@
 VideoViewWindow::VideoViewWindow(QWidget* parent) : QWidget(parent) {
     setWindowTitle("屏幕共享 - 观看画面");
     setAttribute(Qt::WA_DeleteOnClose);
-    setStyleSheet("background-color: #eeeeee;");
+    setStyleSheet("background-color: #f3f3f3;");
     setMinimumSize(320, 180);
 
     // marquee for latency values wider than the fixed 3-digit field
@@ -139,9 +139,9 @@ void VideoViewWindow::contextMenuEvent(QContextMenuEvent* e) {
     // Give the menu explicit colours: text keeps its colour, only the
     // background changes on hover.
     menu.setStyleSheet(
-        "QMenu { background-color: #eeeeee; color: #202020; }"
-        "QMenu::item { padding: 4px 24px 4px 24px; }"
-        "QMenu::item:selected { background-color: #cfe3ff; color: #202020; }");
+        "QMenu { background-color: #ffffff; color: #1f1f1f; border: 1px solid #d2d0ce; padding: 4px; }"
+        "QMenu::item { padding: 6px 28px 6px 12px; border-radius: 3px; }"
+        "QMenu::item:selected { background-color: #f3f2f1; color: #1f1f1f; }");
 
     QAction* onTopAct = menu.addAction("窗口顶置");
     onTopAct->setCheckable(true);
@@ -219,10 +219,10 @@ void VideoViewWindow::drawLatencyOverlay(QPainter& p) {
     const int iconHDev = qMax(3, qRound(fm.height() * dpr));
     const int iconGapDev = qMax(4, digitWDev / 2);
 
-    // color by latency: green < 100 ms, orange < 500 ms, red otherwise
-    static const QColor kColors[3] = { QColor(0x2e, 0xcc, 0x40),
-                                       QColor(0xff, 0x95, 0x00),
-                                       QColor(0xe5, 0x39, 0x35) };
+    // Win10 Fluent semantic colors on a dark translucent pill.
+    static const QColor kColors[3] = { QColor(0x6c, 0xcb, 0x5f),
+                                       QColor(0xff, 0xb9, 0x00),
+                                       QColor(0xf1, 0x70, 0x7b) };
     const int bucket = latencyMs_ < 100 ? 0 : (latencyMs_ < 500 ? 1 : 2);
 
     if (iconCacheKey_ != bucket || iconCache_.width() != iconWDev ||
@@ -247,7 +247,12 @@ void VideoViewWindow::drawLatencyOverlay(QPainter& p) {
     const int boxH = fm.height() + padY * 2;
     const QRect box(margin, margin, boxW, boxH); // top-left corner
 
-    p.fillRect(box, QColor(0, 0, 0, 140));
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0x1f, 0x1f, 0x1f, 190));
+    p.drawRoundedRect(QRectF(box), 4.0, 4.0);
+    p.restore();
     p.drawImage(QPointF(box.left() + padX, box.top() + padY), iconCache_);
 
     p.setPen(Qt::white);
@@ -272,10 +277,13 @@ void VideoViewWindow::drawLatencyOverlay(QPainter& p) {
 
 void VideoViewWindow::paintEvent(QPaintEvent*) {
     QPainter p(this);
-    p.fillRect(rect(), QColor(0xee, 0xee, 0xee));
+    p.fillRect(rect(), QColor(0xf3, 0xf3, 0xf3));
 
     if (frameScaled_.isNull()) {
-        p.setPen(QColor(0x88, 0x88, 0x88));
+        QFont waitingFont = font();
+        waitingFont.setPointSizeF(12.0);
+        p.setFont(waitingFont);
+        p.setPen(QColor(0x60, 0x5e, 0x5c));
         p.drawText(rect(), Qt::AlignCenter, "等待画面...");
         return;
     }

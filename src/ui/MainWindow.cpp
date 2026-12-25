@@ -5,6 +5,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QElapsedTimer>
+#include <QFont>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -16,6 +17,7 @@
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSizePolicy>
 #include <QSpinBox>
 #include <QTime>
 #include <QTimer>
@@ -46,25 +48,61 @@ bool isHardwareKind(EncoderKind k) {
            k == EncoderKind::MediaFoundation;
 }
 
+QLabel* fieldLabel(const QString& text) {
+    auto* label = new QLabel(text);
+    label->setMinimumWidth(58);
+    label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    return label;
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setWindowTitle(QString("MutScrShare %1 - 局域网屏幕共享 (DXGI + FFmpeg + UDP组播)")
                        .arg(APP_VERSION));
-    resize(520, 760);
+    resize(560, 760);
 
     auto* central = new QWidget(this);
+    central->setObjectName("centralWidget");
     setCentralWidget(central);
     auto* root = new QHBoxLayout(central);
+    root->setContentsMargins(16, 12, 16, 14);
 
     // ---------------- left control panel ----------------
     auto* leftPanel = new QVBoxLayout;
+    leftPanel->setSpacing(5);
+
+    // Win10-style app header
+    auto* header = new QHBoxLayout;
+    header->setSpacing(10);
+    auto* logo = new QLabel;
+    QPixmap logoPixmap(":/ui/logo.png");
+    logo->setPixmap(logoPixmap.scaled(32, 32, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    logo->setFixedSize(36, 36);
+    auto* titleCol = new QVBoxLayout;
+    titleCol->setSpacing(0);
+    auto* appTitle = new QLabel("MutScrShare");
+    appTitle->setObjectName("appTitle");
+    auto* subtitle = new QLabel("局域网屏幕共享 · DXGI + FFmpeg + UDP 组播");
+    subtitle->setObjectName("appSubtitle");
+    titleCol->addWidget(appTitle);
+    titleCol->addWidget(subtitle);
+    auto* versionBadge = new QLabel(QString("v%1").arg(APP_VERSION));
+    versionBadge->setObjectName("versionBadge");
+    versionBadge->setAlignment(Qt::AlignCenter);
+    versionBadge->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    header->addWidget(logo);
+    header->addLayout(titleCol, 1);
+    header->addWidget(versionBadge, 0, Qt::AlignVCenter);
+    leftPanel->addLayout(header);
 
     // sharing group
     auto* shareBox = new QGroupBox("分享 (服务端)");
     auto* shareL = new QVBoxLayout(shareBox);
+    shareL->setContentsMargins(12, 14, 12, 12);
+    shareL->setSpacing(5);
     auto* monRow = new QHBoxLayout;
-    monRow->addWidget(new QLabel("屏幕:"));
+    monRow->addWidget(fieldLabel("屏幕:"));
     monitorCombo_ = new QComboBox;
     monRow->addWidget(monitorCombo_, 1);
     auto* refBtn = new QPushButton("刷新");
@@ -73,7 +111,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     shareL->addLayout(monRow);
 
     auto* encRow = new QHBoxLayout;
-    encRow->addWidget(new QLabel("编码器:"));
+    encRow->addWidget(fieldLabel("编码器:"));
     encoderCombo_ = new QComboBox;
     {
         // Only offer encoders this machine can actually run; the default stays
@@ -98,7 +136,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     shareL->addLayout(encRow);
 
     auto* pRow = new QHBoxLayout;
-    pRow->addWidget(new QLabel("帧率:"));
+    pRow->addWidget(fieldLabel("帧率:"));
     fpsSpin_ = new QSpinBox; fpsSpin_->setRange(1, 60); fpsSpin_->setValue(30);
     pRow->addWidget(fpsSpin_);
     pRow->addWidget(new QLabel("码率:"));
@@ -108,7 +146,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     shareL->addLayout(pRow);
 
     auto* srvIfRow = new QHBoxLayout;
-    srvIfRow->addWidget(new QLabel("网卡:"));
+    srvIfRow->addWidget(fieldLabel("网卡:"));
     srvNetIfCombo_ = new QComboBox;
     srvIfRow->addWidget(srvNetIfCombo_, 1);
     auto* srvIfBtn = new QPushButton("刷新");
@@ -121,6 +159,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     shareL->addWidget(cursorCheck_);
 
     serverBtn_ = new QPushButton("开始分享");
+    serverBtn_->setObjectName("primaryButton");
     serverBtn_->setCheckable(true);
     shareL->addWidget(serverBtn_);
     leftPanel->addWidget(shareBox);
@@ -128,12 +167,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     // viewing group
     auto* viewBox = new QGroupBox("观看 (客户端)");
     auto* viewL = new QVBoxLayout(viewBox);
+    viewL->setContentsMargins(12, 14, 12, 12);
+    viewL->setSpacing(5);
     hwDecodeCheck_ = new QCheckBox("硬件解码 (D3D11VA, 不可用时自动软解)");
     hwDecodeCheck_->setChecked(true);
     viewL->addWidget(hwDecodeCheck_);
 
     auto* ifRow = new QHBoxLayout;
-    ifRow->addWidget(new QLabel("网卡:"));
+    ifRow->addWidget(fieldLabel("网卡:"));
     netIfCombo_ = new QComboBox;
     ifRow->addWidget(netIfCombo_, 1);
     auto* ifBtn = new QPushButton("刷新");
@@ -142,6 +183,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     viewL->addLayout(ifRow);
 
     clientBtn_ = new QPushButton("开始观看");
+    clientBtn_->setObjectName("primaryButton");
     clientBtn_->setCheckable(true);
     viewL->addWidget(clientBtn_);
     leftPanel->addWidget(viewBox);
@@ -149,35 +191,49 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     // session params
     auto* netBox = new QGroupBox("组播会话");
     auto* netL = new QGridLayout(netBox);
+    netL->setContentsMargins(12, 14, 12, 12);
+    netL->setHorizontalSpacing(8);
+    netL->setVerticalSpacing(5);
     groupEdit_ = new QLineEdit(pkt::kDefaultGroup);
     // port + 1 is used by the control channel; 65535 would wrap to 0.
     portSpin_  = new QSpinBox; portSpin_->setRange(1, 65534); portSpin_->setValue(pkt::kDefaultPort);
-    netL->addWidget(new QLabel("组播地址:"), 0, 0);
+    netL->addWidget(fieldLabel("组播地址:"), 0, 0);
     netL->addWidget(groupEdit_, 0, 1);
     netL->addWidget(new QLabel("端口:"), 1, 0);
     netL->addWidget(portSpin_, 1, 1);
     leftPanel->addWidget(netBox);
 
     statusLabel_ = new QLabel("就绪");
+    statusLabel_->setObjectName("statusLabel");
     statusLabel_->setWordWrap(true);
     leftPanel->addWidget(statusLabel_);
 
     statsLabel_ = new QLabel("-");
+    statsLabel_->setObjectName("statsLabel");
     statsLabel_->setWordWrap(true);
     leftPanel->addWidget(statsLabel_);
 
     logView_ = new QPlainTextEdit;
+    logView_->setObjectName("logView");
     logView_->setReadOnly(true);
     logView_->setMaximumBlockCount(500);
+    logView_->setMinimumHeight(60);
+    QFont logFont("Consolas");
+    logFont.setStyleHint(QFont::Monospace);
+    logFont.setPointSize(9);
+    logView_->setFont(logFont);
     leftPanel->addWidget(logView_, 1);
 
-    root->addLayout(leftPanel, 0);
+    root->addLayout(leftPanel, 1);
 
     // ---------------- connections ----------------
     connect(&server_, &ScreenServer::messageLogged, this, &MainWindow::log);
     connect(&server_, &ScreenServer::stopped, this,
             [this](int code) {
-                if (serverBtn_) serverBtn_->setChecked(false);
+                if (serverBtn_) {
+                    serverBtn_->setChecked(false);
+                    serverBtn_->setText("开始分享");
+                }
                 if (code != 0) log("服务端异常退出");
             });
     connect(serverBtn_, &QPushButton::clicked, this, &MainWindow::onServerToggle);
@@ -185,7 +241,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(&client_, &ScreenClient::messageLogged, this, &MainWindow::log);
     connect(&client_, &ScreenClient::stopped, this,
             [this](int code) {
-                if (clientBtn_) clientBtn_->setChecked(false);
+                if (clientBtn_) {
+                    clientBtn_->setChecked(false);
+                    clientBtn_->setText("开始观看");
+                }
                 if (code != 0) log("客户端异常退出");
                 else log("客户端已停止");
                 if (statusLabel_) statusLabel_->setText("就绪");
@@ -236,6 +295,7 @@ void MainWindow::onServerToggle() {
     if (server_.running()) {
         server_.stop();
         serverBtn_->setChecked(false);
+        serverBtn_->setText("开始分享");
         log("正在停止服务端...");
         return;
     }
@@ -255,8 +315,11 @@ void MainWindow::onServerToggle() {
     if (!server_.start(s, &err)) {
         log("启动服务端失败: " + err);
         serverBtn_->setChecked(false);
+        serverBtn_->setText("开始分享");
         return;
     }
+    serverBtn_->setChecked(true);
+    serverBtn_->setText("停止分享");
     log(QString("服务端启动: %1 (%2), %3fps, %4 Mbps, FEC k=16 r=4")
             .arg(encoderCombo_->currentText())
             .arg(monitors_[monitorCombo_->currentIndex()].friendlyName)
@@ -268,6 +331,7 @@ void MainWindow::onClientToggle() {
         client_.stop();
         closeViewer();
         clientBtn_->setChecked(false);
+        clientBtn_->setText("开始观看");
         log("正在停止客户端...");
         return;
     }
@@ -281,8 +345,11 @@ void MainWindow::onClientToggle() {
     if (!client_.start(s, &err)) {
         log("启动客户端失败: " + err);
         clientBtn_->setChecked(false);
+        clientBtn_->setText("开始观看");
         return;
     }
+    clientBtn_->setChecked(true);
+    clientBtn_->setText("停止观看");
     startViewer();
     displayClock_.restart();
     lastDisplayedCount_ = 0;
@@ -299,6 +366,7 @@ void MainWindow::startViewer() {
             if (client_.running()) {
                 client_.stop();
                 clientBtn_->setChecked(false);
+                clientBtn_->setText("开始观看");
                 log("观看窗口已关闭，停止观看");
             }
         });
