@@ -1,6 +1,7 @@
 #include "net/ControlChannel.h"
 
 #include <QAbstractSocket>
+#include <QDateTime>
 #include <QUdpSocket>
 
 #include <cstring>
@@ -58,18 +59,35 @@ void ControlServer::poll() {
     while (sock_->hasPendingDatagrams()) {
         QByteArray dg;
         dg.resize(static_cast<int>(sock_->pendingDatagramSize()));
-        qint64 n = sock_->readDatagram(dg.data(), dg.size());
+        QHostAddress sender;
+        quint16 senderPort = 0;
+        qint64 n = sock_->readDatagram(dg.data(), dg.size(), &sender, &senderPort);
         if (n < ctrl::kMsgSize) continue;
         const char* p = dg.constData();
         if (get16(p) != ctrl::kMagic) continue;
         const uint8_t type = static_cast<uint8_t>(p[2]);
-        const uint32_t value = get32(p + 4);
         if (type == ctrl::RequestKeyframe) {
             keyframeRequest_.store(true);
         } else if (type == ctrl::ReportLoss) {
+            const uint32_t value = get32(p + 4);
             lossPermille_.store(static_cast<int>(value > 1000 ? 1000 : value));
+        } else if (type == ctrl::ClockSyncRequest && n >= ctrl::kClockSyncSize) {
+            const uint32_t t0 = get32(p + 4);
+            const uint32_t t1 = static_cast<uint32_t>(QDateTime::currentMSecsSinceEpoch());
+            QByteArray reply(ctrl::kClockSyncSize, Qt::Uninitialized);
+            put16(reply, 0, ctrl::kMagic);
+            reply[2] = static_cast<char>(ctrl::ClockSyncReply);
+            reply[3] = 0;
+            put32(reply, 4, t0);
+            put32(reply, 8, t1);
+            put32(reply, 12, static_cast<uint32_t>(QDateTime::currentMSecsSinceEpoch()));
+            sock_->writeDatagram(reply, sender, senderPort);
         }
     }
+}
+
+quint16 ControlServer::port() const {
+    return sock_ ? sock_->localPort() : 0;
 }
 
 bool ControlServer::takeKeyframeRequest() {
@@ -82,12 +100,53 @@ ControlClient::~ControlClient() {
     if (sock_) delete sock_;
 }
 
+bool ControlClient::ensureSocket() {
+    if (sock_) return true;
+    sock_ = new QUdpSocket();
+    if (!sock_->bind(QHostAddress::AnyIPv4, 0)) {
+        delete sock_;
+        sock_ = nullptr;
+        return false;
+    }
+    return true;
+}
+
 void ControlClient::send(const QHostAddress& host, quint16 port, ctrl::Type type, uint32_t value) {
-    if (!sock_) sock_ = new QUdpSocket();
+    if (!ensureSocket()) return;
     QByteArray dg(ctrl::kMsgSize, Qt::Uninitialized);
     put16(dg, 0, ctrl::kMagic);
     dg[2] = static_cast<char>(type);
     dg[3] = 0;
     put32(dg, 4, value);
     sock_->writeDatagram(dg, host, port);
+}
+
+bool ControlClient::sendClockSync(const QHostAddress& host, quint16 port, uint32_t t0) {
+    if (!ensureSocket()) return false;
+    QByteArray dg(ctrl::kClockSyncSize, Qt::Uninitialized);
+    put16(dg, 0, ctrl::kMagic);
+    dg[2] = static_cast<char>(ctrl::ClockSyncRequest);
+    dg[3] = 0;
+    put32(dg, 4, t0);
+    put32(dg, 8, 0);
+    put32(dg, 12, 0);
+    return sock_->writeDatagram(dg, host, port) == dg.size();
+}
+
+bool ControlClient::pollClockSync(uint32_t& t0, uint32_t& t1, uint32_t& t2) {
+    if (!sock_) return false;
+    while (sock_->hasPendingDatagrams()) {
+        QByteArray dg;
+        dg.resize(static_cast<int>(sock_->pendingDatagramSize()));
+        const qint64 n = sock_->readDatagram(dg.data(), dg.size());
+        if (n < ctrl::kClockSyncSize) continue;
+        const char* p = dg.constData();
+        if (get16(p) != ctrl::kMagic) continue;
+        if (static_cast<uint8_t>(p[2]) != ctrl::ClockSyncReply) continue;
+        t0 = get32(p + 4);
+        t1 = get32(p + 8);
+        t2 = get32(p + 12);
+        return true;
+    }
+    return false;
 }

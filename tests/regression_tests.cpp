@@ -1,5 +1,7 @@
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QEventLoop>
+#include <QElapsedTimer>
 #include <QHostAddress>
 #include <QThread>
 #include <QTimer>
@@ -15,6 +17,7 @@
 #include "fec/ReedSolomon.h"
 #include "net/MulticastReceiver.h"
 #include "net/MulticastSender.h"
+#include "net/ControlChannel.h"
 #include "protocol/Packet.h"
 
 static int failures = 0;
@@ -295,6 +298,33 @@ static void testQueueCloseWakesAndClearReopens() {
     check(q.pop(v, 0) && v == 3, "reopened queue preserves FIFO value");
 }
 
+static void testControlClockSync() {
+    ControlServer server;
+    QString err;
+    check(server.init(0, &err) && server.port() != 0,
+          "control server binds an ephemeral port");
+    ControlClient client;
+    const uint32_t t0 = static_cast<uint32_t>(QDateTime::currentMSecsSinceEpoch());
+    check(client.sendClockSync(QHostAddress::LocalHost, server.port(), t0),
+          "clock sync request sent");
+    uint32_t rt0 = 0, t1 = 0, t2 = 0;
+    bool got = false;
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 1500 && !got) {
+        server.poll();
+        got = client.pollClockSync(rt0, t1, t2);
+        if (!got) QThread::msleep(5);
+    }
+    check(got && rt0 == t0, "clock sync reply echoes t0");
+    if (got) {
+        const qint64 d1 = static_cast<int32_t>(t1 - rt0);
+        const qint64 d2 = static_cast<int32_t>(t2 - t1);
+        check(d1 >= 0 && d1 < 1500, "server receive timestamp is plausible");
+        check(d2 >= 0 && d2 < 1500, "server send timestamp is plausible");
+    }
+}
+
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     testFecTailAndReconfigure();
@@ -304,6 +334,7 @@ int main(int argc, char* argv[]) {
     testAnnexBHelpers();
     testClientFailureLifecycle();
     testQueueCloseWakesAndClearReopens();
+    testControlClockSync();
     std::printf(failures == 0 ? "\nREGRESSION TESTS PASSED\n"
                               : "\n%d REGRESSION TEST(S) FAILED\n",
                 failures);

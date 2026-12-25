@@ -38,20 +38,6 @@ if(MSVC)
   endif()
 endif()
 
-function(bundle_msvc_runtime target)
-  if(NOT MSVC OR NOT _MSVC_CRT_REDIST_DIR)
-    return()
-  endif()
-  foreach(_crt_dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
-    add_custom_command(TARGET ${target} POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${_MSVC_CRT_REDIST_DIR}/${_crt_dll}"
-        "$<TARGET_FILE_DIR:${target}>/${_crt_dll}"
-      COMMENT "Bundling x64 MSVC runtime ${_crt_dll}"
-    )
-  endforeach()
-endfunction()
-
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
@@ -363,10 +349,28 @@ if(BUILD_GPU_PROBE)
 endif()
 
 # Bundle the matching x64 MSVC runtime next to every executable we build.
-foreach(_runtime_target
-    MutScrShare fec_selftest pipeline_selftest headless_autotest
-    reassembly_test capture_timing cursor_test regression_tests gpu_probe)
-  if(TARGET ${_runtime_target})
-    bundle_msvc_runtime(${_runtime_target})
-  endif()
-endforeach()
+# A single custom target avoids parallel build targets racing to write the
+# same DLL into the same output directory.
+if(MSVC AND _MSVC_CRT_REDIST_DIR)
+  add_custom_target(bundle_msvc_runtime
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:MutScrShare>"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${_MSVC_CRT_REDIST_DIR}/msvcp140.dll"
+      "$<TARGET_FILE_DIR:MutScrShare>/msvcp140.dll"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${_MSVC_CRT_REDIST_DIR}/vcruntime140.dll"
+      "$<TARGET_FILE_DIR:MutScrShare>/vcruntime140.dll"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${_MSVC_CRT_REDIST_DIR}/vcruntime140_1.dll"
+      "$<TARGET_FILE_DIR:MutScrShare>/vcruntime140_1.dll"
+    COMMENT "Bundling x64 MSVC runtime"
+    VERBATIM
+  )
+  foreach(_runtime_target
+      MutScrShare fec_selftest pipeline_selftest headless_autotest
+      reassembly_test capture_timing cursor_test regression_tests gpu_probe)
+    if(TARGET ${_runtime_target})
+      add_dependencies(${_runtime_target} bundle_msvc_runtime)
+    endif()
+  endforeach()
+endif()

@@ -90,6 +90,8 @@ private:
     std::atomic<qint64> fpsX10_{0};
     std::atomic<bool>   needKeyframe_{false}; // decode error -> ask server for IDR
     std::atomic<bool>   stopNotified_{false};
+    std::atomic<bool>   clockOffsetValid_{false};
+    std::atomic<qint64> clockOffsetMs_{0}; // senderClock - receiverClock
     std::string decodeBackend_;
     mutable QMutex backendMutex_;
 

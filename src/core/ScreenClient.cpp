@@ -11,6 +11,8 @@
 #include <QElapsedTimer>
 #include <QThread>
 
+#include <deque>
+
 // ---------------------------------------------------------------- receive worker
 
 class ScreenClient::RecvWorker : public QThread {
@@ -40,6 +42,13 @@ protected:
         bool requestedOnJoin = false;
         QElapsedTimer reqClock;
         reqClock.start();
+        struct ClockSample {
+            qint64 rttMs;
+            qint64 offsetMs;
+        };
+        std::deque<ClockSample> clockSamples;
+        QHostAddress clockServer;
+        qint64 lastSyncSendMs = -1;
 
         while (!stop_.load()) {
             // wait for data with a bounded time slice so we can honour stop()
@@ -63,6 +72,42 @@ protected:
                 if (!srv.isNull() && nowMs - lastKeyReqMs > 100) {
                     ctrl.send(srv, ctrlPort, ctrl::RequestKeyframe);
                     lastKeyReqMs = nowMs;
+                }
+            }
+
+            // Estimate the sender/receiver wall-clock offset with an NTP-style
+            // round trip over the control channel. Cross-machine latency is
+            // meaningless without this because the two epoch clocks differ.
+            const QHostAddress srvNow = rx.senderAddress();
+            if (ctrlAvailable && !srvNow.isNull()) {
+                if (clockServer != srvNow) {
+                    clockServer = srvNow;
+                    clockSamples.clear();
+                    lastSyncSendMs = -1;
+                    owner_->clockOffsetValid_.store(false);
+                }
+                uint32_t rt0 = 0, rt1 = 0, rt2 = 0;
+                while (ctrl.pollClockSync(rt0, rt1, rt2)) {
+                    const uint32_t t3 = static_cast<uint32_t>(QDateTime::currentMSecsSinceEpoch());
+                    const qint64 rtt = static_cast<qint64>(static_cast<int32_t>(t3 - rt0)) -
+                                       static_cast<qint64>(static_cast<int32_t>(rt2 - rt1));
+                    const qint64 offset =
+                        (static_cast<qint64>(static_cast<int32_t>(rt1 - rt0)) +
+                         static_cast<qint64>(static_cast<int32_t>(rt2 - t3))) / 2;
+                    if (rtt >= 0 && rtt <= 2000) {
+                        clockSamples.push_back({rtt, offset});
+                        while (clockSamples.size() > 5) clockSamples.pop_front();
+                        const ClockSample* best = &clockSamples.front();
+                        for (const auto& sample : clockSamples)
+                            if (sample.rttMs < best->rttMs) best = &sample;
+                        owner_->clockOffsetMs_.store(best->offsetMs);
+                        owner_->clockOffsetValid_.store(true);
+                    }
+                }
+                const qint64 syncNowMs = reqClock.elapsed();
+                if (lastSyncSendMs < 0 || syncNowMs - lastSyncSendMs >= 1000) {
+                    const uint32_t t0 = static_cast<uint32_t>(QDateTime::currentMSecsSinceEpoch());
+                    if (ctrl.sendClockSync(srvNow, ctrlPort, t0)) lastSyncSendMs = syncNowMs;
                 }
             }
 
@@ -196,10 +241,19 @@ protected:
             }
             ++decodedSinceOpen;
 
-            // Both sides store epoch-ms truncated to uint32; wrap-aware
-            // subtraction yields the correct (small) end-to-end latency.
             const uint32_t nowMs = static_cast<uint32_t>(QDateTime::currentMSecsSinceEpoch());
-            qint64 latency = static_cast<qint64>(nowMs - rf.timestampMs);
+            qint64 latency = 0;
+            if (owner_->clockOffsetValid_.load()) {
+                // senderClock - receiverClock = offset, so
+                // latency = (receiverNow - senderTs) + offset.
+                const qint64 raw = static_cast<int32_t>(nowMs - rf.timestampMs);
+                latency = qMax<qint64>(0, raw + owner_->clockOffsetMs_.load());
+            } else {
+                // Without a control-channel clock sync, avoid showing a huge
+                // wrapped value when the two machines' clocks differ.
+                const uint32_t raw = nowMs - rf.timestampMs;
+                latency = raw < 5000 ? static_cast<qint64>(raw) : 0;
+            }
             owner_->framesDecoded_.fetch_add(1);
             owner_->lastLatencyMs_.store(latency);
             owner_->lastFrameBytes_.store(rf.au.size());
@@ -298,6 +352,8 @@ bool ScreenClient::start(const ClientSettings& s, QString* err) {
     lastLatencyMs_.store(0);
     fpsX10_.store(0);
     needKeyframe_.store(false);
+    clockOffsetValid_.store(false);
+    clockOffsetMs_.store(0);
 
     decodeErrors_.store(0);
     decodeNoFrame_.store(0);
