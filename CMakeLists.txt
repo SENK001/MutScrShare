@@ -16,6 +16,42 @@ project(MutScrShare VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# The vcpkg applocal step copies third-party DLLs but not the MSVC C++ runtime.
+# Keep the x64 redistributable DLLs next to our binaries too, otherwise a clean
+# Windows install with an older VC++ runtime crashes on the first std::mutex use.
+set(_MSVC_CRT_REDIST_DIR "")
+if(MSVC)
+  get_filename_component(_msvc_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  get_filename_component(_msvc_toolset_dir "${_msvc_bin_dir}/../../.." ABSOLUTE)
+  get_filename_component(_vc_root "${_msvc_toolset_dir}/../../.." ABSOLUTE)
+  file(GLOB _msvc_crt_candidates "${_vc_root}/Redist/MSVC/*/x64/Microsoft.VC*.CRT")
+  if(_msvc_crt_candidates)
+    list(SORT _msvc_crt_candidates)
+    list(GET _msvc_crt_candidates -1 _MSVC_CRT_REDIST_DIR)
+    foreach(_crt_dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
+      if(NOT EXISTS "${_MSVC_CRT_REDIST_DIR}/${_crt_dll}")
+        message(FATAL_ERROR "Missing MSVC runtime DLL: ${_MSVC_CRT_REDIST_DIR}/${_crt_dll}")
+      endif()
+    endforeach()
+  else()
+    message(WARNING "MSVC redistributable directory not found; binaries rely on the system VC++ runtime")
+  endif()
+endif()
+
+function(bundle_msvc_runtime target)
+  if(NOT MSVC OR NOT _MSVC_CRT_REDIST_DIR)
+    return()
+  endif()
+  foreach(_crt_dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${_MSVC_CRT_REDIST_DIR}/${_crt_dll}"
+        "$<TARGET_FILE_DIR:${target}>/${_crt_dll}"
+      COMMENT "Bundling x64 MSVC runtime ${_crt_dll}"
+    )
+  endforeach()
+endfunction()
+
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
@@ -325,3 +361,12 @@ if(BUILD_GPU_PROBE)
   target_include_directories(gpu_probe PRIVATE ${FFMPEG_INCLUDE_DIRS})
   target_link_libraries(gpu_probe PRIVATE ${FFMPEG_LIBRARIES} d3d11 dxgi)
 endif()
+
+# Bundle the matching x64 MSVC runtime next to every executable we build.
+foreach(_runtime_target
+    MutScrShare fec_selftest pipeline_selftest headless_autotest
+    reassembly_test capture_timing cursor_test regression_tests gpu_probe)
+  if(TARGET ${_runtime_target})
+    bundle_msvc_runtime(${_runtime_target})
+  endif()
+endforeach()

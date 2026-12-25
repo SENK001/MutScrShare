@@ -176,11 +176,18 @@ int main(int argc, char* argv[]) {
     const QByteArray delayEnv = qgetenv("AUTOTEST_CLIENT_DELAY"); // ms
     const int clientDelayMs = delayEnv.isEmpty() ? 0 : delayEnv.toInt();
 
-    const bool serverStarted = server.start(ss, &err);
-    if (!serverStarted) std::fprintf(stderr, "[fatal] server start: %s\n", qPrintable(err));
+    const bool clientOnly = qgetenv("AUTOTEST_CLIENT_ONLY") == "1";
+    bool serverStarted = true;
+    if (!clientOnly) {
+        serverStarted = server.start(ss, &err);
+        if (!serverStarted) std::fprintf(stderr, "[fatal] server start: %s\n", qPrintable(err));
+    }
     const bool noClient = qgetenv("AUTOTEST_NOCLIENT") == "1";
     bool clientStarted = true;
-    if (noClient) {
+    if (clientOnly) {
+        clientStarted = client.start(cs, &err);
+        if (!clientStarted) std::fprintf(stderr, "[fatal] client start: %s\n", qPrintable(err));
+    } else if (noClient) {
         QTimer::singleShot(seconds * 1000, [&] { server.stop(); app.quit(); });
     } else if (clientDelayMs <= 0) {
         clientStarted = client.start(cs, &err);
@@ -241,17 +248,17 @@ int main(int argc, char* argv[]) {
     std::fflush(stderr);
 
     int failures = 0;
-    if (!serverStarted) ++failures;
+    if (!clientOnly && !serverStarted) ++failures;
     if (!noClient && !clientStarted) ++failures;
-    if (st.framesEncoded <= 0) {
+    if (!clientOnly && st.framesEncoded <= 0) {
         std::fprintf(stderr, "[fail] server encoded no frames\n");
         ++failures;
     }
-    if (st.datagramsSent <= 0) {
+    if (!clientOnly && st.datagramsSent <= 0) {
         std::fprintf(stderr, "[fail] server sent no datagrams\n");
         ++failures;
     }
-    if (st.sendErrors != 0) {
+    if (!clientOnly && st.sendErrors != 0) {
         std::fprintf(stderr, "[fail] server send errors=%lld\n", (long long)st.sendErrors);
         ++failures;
     }
