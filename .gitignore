@@ -21,3 +21,11 @@ AGENTS.md
 # ---- local package / test artifacts ----
 dist/
 artifacts/
+
+# ---- Android ----
+android/.gradle/
+android/local.properties
+android/**/build/
+android/build/
+*.apk
+*.aab

@@ -9,6 +9,9 @@ transport → decode → **Qt** viewer.
 Docs: [GPU zero-copy design & porting guide](docs/GPU-ZEROCOPY.md) ·
 [TODO / roadmap](docs/TODO.md)
 
+**Android receiver**: [android/README.md](android/README.md) (Material UI,
+multicast + Reed-Solomon FEC + MediaCodec hardware decoding for H.264 / HEVC / AV1).
+
 ## Features
 
 - **Capture** — DXGI Desktop Duplication, per-monitor selection, hardware cursor

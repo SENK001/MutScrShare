@@ -7,6 +7,9 @@ Windows 局域网低延迟屏幕共享：**DXGI Desktop Duplication** 采集 →
 
 文档：[GPU 零拷贝设计与移植指南](docs/GPU-ZEROCOPY.md) · [TODO / 路线图](docs/TODO.md)
 
+**Android 接收端**：[android/README.md](android/README.md)（Material 风格，
+组播 + Reed-Solomon FEC + MediaCodec 硬件解码 H.264 / HEVC / AV1）。
+
 ## 功能
 
 - **采集** —— DXGI Desktop Duplication，可选显示器，鼠标指针直接合成进画面。
@@ -114,6 +117,7 @@ src/core      ScreenServer / ScreenClient 工作线程
 src/ui        主窗口 + 独立观看窗口
 scripts/      发布打包脚本（package_release.py）
 .github/      GitHub Actions CI
+android/      Android 接收端（Gradle / Java / MediaCodec）
 ```
 
 ## 开源协议

@@ -1,0 +1,72 @@
+plugins {
+    id "com.android.application"
+}
+
+def versionFromName = { name ->
+    def m = name =~ /^baseline_(\d+)\.(\d+)\.(\d+)(_dev)?$/
+    return m.matches() ? "${m[0][1]}.${m[0][2]}.${m[0][3]}" : null
+}
+
+def detectVersionName = {
+    try {
+        def branch = ["git", "rev-parse", "--abbrev-ref", "HEAD"]
+                .execute(null, rootDir).text.trim()
+        def v = versionFromName(branch)
+        if (v != null) return v
+        def ghHead = System.getenv("GITHUB_HEAD_REF")
+        if (ghHead) {
+            v = versionFromName(ghHead)
+            if (v != null) return v
+        }
+        def tag = ["git", "describe", "--tags", "--exact-match", "--match", "baseline_*", "HEAD"]
+                .execute(null, rootDir).text.trim()
+        v = versionFromName(tag)
+        if (v != null) return v
+        def ghRef = System.getenv("GITHUB_REF_NAME")
+        if (ghRef) {
+            v = versionFromName(ghRef)
+            if (v != null) return v
+        }
+        tag = ["git", "describe", "--tags", "--abbrev=0", "--match", "baseline_*", "HEAD"]
+                .execute(null, rootDir).text.trim()
+        v = versionFromName(tag)
+        if (v != null) return v
+    } catch (Exception ignored) {
+    }
+    return "0.1.0"
+}
+
+def appVersionName = detectVersionName()
+def versionParts = appVersionName.tokenize(".").collect { it as int }
+def appVersionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]
+
+android {
+    namespace "com.senk.mutscrshare"
+    compileSdk 36
+    buildToolsVersion "37.0.0"
+
+    defaultConfig {
+        applicationId "com.senk.mutscrshare"
+        minSdk 26
+        targetSdk 35
+        versionCode appVersionCode
+        versionName appVersionName
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}

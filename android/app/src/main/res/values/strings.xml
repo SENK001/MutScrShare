@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MutScrShare</string>
+    <string name="start_watch">开始观看</string>
+    <string name="stop_watch">停止观看</string>
+    <string name="settings">设置</string>
+    <string name="default_group">239.255.23.11</string>
+    <string name="default_port">6007</string>
+    <string name="waiting_frame">等待画面...</string>
+    <string name="connecting">同一 Wi-Fi 下连接</string>
+    <string name="control_title">观看 MutScrShare 画面</string>
+    <string name="control_subtitle">与分享端处于同一 Wi-Fi，输入组播地址和端口</string>
+    <string name="control_hint">默认 239.255.23.11:6007，支持 H.264 / HEVC / AV1 硬件解码</string>
+    <string name="group_hint">组播地址</string>
+    <string name="port_hint">端口</string>
+</resources>
