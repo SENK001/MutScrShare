@@ -4,14 +4,14 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
-    <com.senk.mutscrshare.AspectSurfaceView
+    <com.senk.mutscrshare.ZoomTextureView
         android:id="@+id/videoSurface"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginTop="52dp" />
+        android:layout_gravity="center" />
 
     <LinearLayout
+        android:id="@+id/topBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"

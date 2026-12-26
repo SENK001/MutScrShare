@@ -3,13 +3,15 @@ package com.senk.mutscrshare;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.SurfaceTexture;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.view.SurfaceHolder;
+import android.view.Surface;
+import android.view.TextureView;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -28,7 +30,8 @@ public final class MainActivity extends Activity implements VideoDecoder.Listene
     private static final String PREFS = "receiver";
     private static final int DEFAULT_PORT = 6007;
 
-    private AspectSurfaceView videoSurface;
+    private ZoomTextureView videoSurface;
+    private View topBar;
     private TextView statusText;
     private TextView statsText;
     private TextView infoText;
@@ -39,12 +42,15 @@ public final class MainActivity extends Activity implements VideoDecoder.Listene
     private Button startButton;
     private LinearLayout controlPanel;
 
-    private SurfaceHolder surfaceHolder;
+    private Surface videoOutputSurface;
     private WifiManager.MulticastLock multicastLock;
     private volatile ReceiverEngine receiver;
     private volatile VideoDecoder decoder;
     private volatile boolean running;
     private volatile boolean pendingStart;
+    private boolean overlayVisible = true;
+    private float pendingInitialZoom = 1.0f;
+    private boolean initialZoomApplied = false;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private long lastStatsMs;
@@ -68,6 +74,7 @@ public final class MainActivity extends Activity implements VideoDecoder.Listene
         setupFullscreen();
 
         videoSurface = findViewById(R.id.videoSurface);
+        topBar = findViewById(R.id.topBar);
         statusText = findViewById(R.id.statusText);
         statsText = findViewById(R.id.statsText);
         infoText = findViewById(R.id.infoText);
@@ -93,10 +100,12 @@ public final class MainActivity extends Activity implements VideoDecoder.Listene
             }
         });
 
-        surfaceHolder = videoSurface.getHolder();
-        surfaceHolder.addCallback(new SurfaceHolder.Callback() {
+        videoSurface.setOnTapListener(this::onVideoTap);
+        videoSurface.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override
-            public void surfaceCreated(SurfaceHolder holder) {
+            public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
+                releaseVideoSurface();
+                videoOutputSurface = new Surface(texture);
                 if (pendingStart) {
                     pendingStart = false;
                     startReceiving();
@@ -104,15 +113,21 @@ public final class MainActivity extends Activity implements VideoDecoder.Listene
             }
 
             @Override
-            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
             }
 
             @Override
-            public void surfaceDestroyed(SurfaceHolder holder) {
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
                 if (running || pendingStart) {
                     pendingStart = false;
                     stopReceiving();
                 }
+                releaseVideoSurface();
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(SurfaceTexture texture) {
             }
         });
 
@@ -122,6 +137,8 @@ public final class MainActivity extends Activity implements VideoDecoder.Listene
             if (g != null && !g.trim().isEmpty()) groupEdit.setText(g.trim());
             int p = getIntent().getIntExtra("port", 0);
             if (p > 0) portEdit.setText(String.valueOf(p));
+            float z = getIntent().getFloatExtra("zoom", 1.0f);
+            if (z > 1.0f) pendingInitialZoom = z;
             if (getIntent().getBooleanExtra("autostart", false)) {
                 pendingStart = true;
                 statusText.setText("自动启动...");
@@ -180,9 +197,9 @@ public final class MainActivity extends Activity implements VideoDecoder.Listene
             infoText.setText("组播地址必须是 IPv4 组播地址（例如 239.255.23.11）");
             return;
         }
-        if (surfaceHolder == null || !surfaceHolder.getSurface().isValid()) {
+        if (videoOutputSurface == null || !videoOutputSurface.isValid()) {
             pendingStart = true;
-            statusText.setText("等待视频 Surface...");
+            statusText.setText("等待视频画面...");
             return;
         }
 
@@ -193,14 +210,15 @@ public final class MainActivity extends Activity implements VideoDecoder.Listene
         running = true;
         firstStatsSample = true;
         currentFps = 0;
+        initialZoomApplied = false;
+        videoSurface.resetZoom();
         setRunningUi(true);
-        statsText.setVisibility(View.VISIBLE);
         statsText.setText(R.string.waiting_frame);
         statusText.setText("正在加入组播...");
         infoText.setText(R.string.control_hint);
 
         try {
-            VideoDecoder d = new VideoDecoder(surfaceHolder.getSurface(), this);
+            VideoDecoder d = new VideoDecoder(videoOutputSurface, this);
             decoder = d;
             d.start();
             ReceiverEngine r = new ReceiverEngine(
@@ -236,17 +254,48 @@ public final class MainActivity extends Activity implements VideoDecoder.Listene
         if (d != null) d.stop();
         releaseMulticastLock();
         setRunningUi(false);
-        statsText.setVisibility(View.GONE);
         statusText.setText("已停止");
         infoText.setText("已停止，可修改参数后重新开始观看");
     }
 
     private void setRunningUi(boolean active) {
+        overlayVisible = true;
+        topBar.setVisibility(View.VISIBLE);
         controlPanel.setVisibility(active ? View.GONE : View.VISIBLE);
+        statsText.setVisibility(active ? View.VISIBLE : View.GONE);
         toggleButton.setText(active ? R.string.stop_watch : R.string.start_watch);
         toggleButton.setTextColor(getColor(active ? R.color.error : R.color.primary));
         settingsButton.setVisibility(active ? View.GONE : View.VISIBLE);
         if (!active && statusText != null) statusText.setText(R.string.connecting);
+    }
+
+    private void onVideoTap() {
+        if (running) {
+            setOverlayVisible(!overlayVisible);
+        } else if (topBar.getVisibility() != View.VISIBLE) {
+            topBar.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void setOverlayVisible(boolean visible) {
+        overlayVisible = visible;
+        if (!running) {
+            topBar.setVisibility(View.VISIBLE);
+            statsText.setVisibility(View.GONE);
+            return;
+        }
+        topBar.setVisibility(visible ? View.VISIBLE : View.GONE);
+        statsText.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
+    private void releaseVideoSurface() {
+        if (videoOutputSurface != null) {
+            try {
+                videoOutputSurface.release();
+            } catch (Exception ignored) {
+            }
+            videoOutputSurface = null;
+        }
     }
 
     private void updateStats() {
@@ -325,7 +374,13 @@ public final class MainActivity extends Activity implements VideoDecoder.Listene
     @Override
     public void onVideoFormat(int width, int height) {
         runOnUiThread(() -> {
-            if (running) videoSurface.setVideoSize(width, height);
+            if (running) {
+                videoSurface.setVideoSize(width, height);
+                if (!initialZoomApplied && pendingInitialZoom > 1.0f) {
+                    videoSurface.setZoom(pendingInitialZoom);
+                    initialZoomApplied = true;
+                }
+            }
         });
     }
 
@@ -354,6 +409,7 @@ public final class MainActivity extends Activity implements VideoDecoder.Listene
     @Override
     protected void onDestroy() {
         stopReceiving();
+        releaseVideoSurface();
         uiHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }

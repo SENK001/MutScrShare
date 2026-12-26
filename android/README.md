@@ -13,6 +13,8 @@ Android 客户端接收 Windows 分享端发出的 UDP 组播流，完成 Reed-S
 - Wi-Fi `MulticastLock`，`SurfaceView` 按视频宽高比居中显示
 - Material Design 风格界面：紫色 AppBar、白色卡片、胶囊按钮
 - 分辨率/码率/帧率由桌面分享端决定，Android 端自适应解码显示
+- 全屏 `TextureView` 播放：标题栏/状态条以悬浮层盖在画面上，单击画面隐藏/显示
+- 双指捏合缩放 1×–5×；放大后单指拖动画面，边界自动夹紧避免露出空白
 
 ## 环境
 
@@ -59,12 +61,15 @@ adb shell am start -n com.senk.mutscrshare/.MainActivity `
   --ez autostart true --es group 239.255.23.11 --ei port 6007
 ```
 
+`autostart` 还可配合 `--ef zoom 2.0` 在首个视频帧到达后自动应用初始缩放（便于自动化验证）。
+
 操作步骤：
 
 1. 手机与 Windows 分享端连接到同一局域网/Wi-Fi。
 2. Windows 端选择分享网卡（如 `WLAN`），点击“开始分享”。
 3. Android 端确认组播地址 `239.255.23.11`、端口 `6007`，点击“开始观看”。
 4. 顶部显示当前解码器、帧率与丢帧数；点“停止观看”返回设置卡片。
+5. 播放时单击画面可隐藏/显示顶部栏和底部状态条；双指捏合缩放，放大后单指拖动。
 
 ## 网络排查
 
