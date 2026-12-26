@@ -82,7 +82,9 @@ tests and uploads the release zip.
    watching**.
 
 Defaults: group `239.255.23.11`, port `6007` (control channel `6008`), 30 fps,
-4 Mbps, keyframe every 5 s, resolution capped at 1920×1080.
+4 Mbps, keyframe every 5 s, resolution 1920×1080. The sharing resolution can be
+set to **Original (native screen resolution)**, 4K, 2K, 1080p or 720p; raise the
+bitrate accordingly for higher resolutions.
 
 Viewer window: right-click for **always-on-top / fullscreen**, double-click
 toggles fullscreen.

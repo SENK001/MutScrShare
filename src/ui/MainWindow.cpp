@@ -20,6 +20,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSizePolicy>
+#include <QSize>
 #include <QSpinBox>
 #include <QTime>
 #include <QTimer>
@@ -70,7 +71,7 @@ void applyElevation(QWidget* widget, int blur, int dy, int alpha) {
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setWindowTitle(QString("MutScrShare %1 - 局域网屏幕共享 (DXGI + FFmpeg + UDP组播)")
                        .arg(APP_VERSION));
-    resize(560, 760);
+    resize(560, 780);
 
     auto* central = new QWidget(this);
     central->setObjectName("centralWidget");
@@ -80,13 +81,13 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     // ---------------- left control panel ----------------
     auto* leftPanel = new QVBoxLayout;
-    leftPanel->setSpacing(5);
+    leftPanel->setSpacing(4);
 
     // Material Design top app bar
     auto* appBar = new QFrame;
     appBar->setObjectName("appBar");
     auto* header = new QHBoxLayout(appBar);
-    header->setContentsMargins(16, 12, 16, 12);
+    header->setContentsMargins(16, 10, 16, 10);
     header->setSpacing(10);
     auto* logo = new QLabel;
     logo->setObjectName("appLogo");
@@ -116,8 +117,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* shareBox = new QGroupBox("分享 (服务端)");
     applyElevation(shareBox, 18, 3, 40);
     auto* shareL = new QVBoxLayout(shareBox);
-    shareL->setContentsMargins(12, 32, 12, 12);
-    shareL->setSpacing(5);
+    shareL->setContentsMargins(12, 28, 12, 10);
+    shareL->setSpacing(4);
     auto* monRow = new QHBoxLayout;
     monRow->addWidget(fieldLabel("屏幕:"));
     monitorCombo_ = new QComboBox;
@@ -152,6 +153,20 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     encRow->addWidget(encoderCombo_, 1);
     shareL->addLayout(encRow);
 
+    auto* resRow = new QHBoxLayout;
+    resRow->addWidget(fieldLabel("分辨率:"));
+    resolutionCombo_ = new QComboBox;
+    resolutionCombo_->addItem("原画（跟随屏幕）", QSize(0, 0));
+    resolutionCombo_->addItem("3840×2160 (4K UHD)", QSize(3840, 2160));
+    resolutionCombo_->addItem("2560×1440 (2K QHD)", QSize(2560, 1440));
+    resolutionCombo_->addItem("1920×1080 (Full HD)", QSize(1920, 1080));
+    resolutionCombo_->addItem("1280×720 (HD)", QSize(1280, 720));
+    resolutionCombo_->setCurrentIndex(resolutionCombo_->findData(QSize(1920, 1080)));
+    resolutionCombo_->setToolTip(
+        "“原画”不缩放，直接使用屏幕原生分辨率；高分辨率建议相应提高码率");
+    resRow->addWidget(resolutionCombo_, 1);
+    shareL->addLayout(resRow);
+
     auto* pRow = new QHBoxLayout;
     pRow->addWidget(fieldLabel("帧率:"));
     fpsSpin_ = new QSpinBox; fpsSpin_->setRange(1, 60); fpsSpin_->setValue(30);
@@ -185,8 +200,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* viewBox = new QGroupBox("观看 (客户端)");
     applyElevation(viewBox, 18, 3, 40);
     auto* viewL = new QVBoxLayout(viewBox);
-    viewL->setContentsMargins(12, 32, 12, 12);
-    viewL->setSpacing(5);
+    viewL->setContentsMargins(12, 28, 12, 10);
+    viewL->setSpacing(4);
     hwDecodeCheck_ = new QCheckBox("硬件解码 (D3D11VA, 不可用时自动软解)");
     hwDecodeCheck_->setChecked(true);
     viewL->addWidget(hwDecodeCheck_);
@@ -210,9 +225,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* netBox = new QGroupBox("组播会话");
     applyElevation(netBox, 18, 3, 40);
     auto* netL = new QGridLayout(netBox);
-    netL->setContentsMargins(12, 32, 12, 12);
+    netL->setContentsMargins(12, 28, 12, 10);
     netL->setHorizontalSpacing(8);
-    netL->setVerticalSpacing(5);
+    netL->setVerticalSpacing(4);
     groupEdit_ = new QLineEdit(pkt::kDefaultGroup);
     // port + 1 is used by the control channel; 65535 would wrap to 0.
     portSpin_  = new QSpinBox; portSpin_->setRange(1, 65534); portSpin_->setValue(pkt::kDefaultPort);
@@ -236,7 +251,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     logView_->setObjectName("logView");
     logView_->setReadOnly(true);
     logView_->setMaximumBlockCount(500);
-    logView_->setMinimumHeight(60);
+    logView_->setMinimumHeight(48);
     QFont logFont("Consolas");
     logFont.setStyleHint(QFont::Monospace);
     logFont.setPointSize(9);
@@ -325,6 +340,9 @@ void MainWindow::onServerToggle() {
     s.encoder = static_cast<EncoderKind>(encoderCombo_->currentData().toInt());
     s.fps = fpsSpin_->value();
     s.bitrate = mbpsSpin_->value() * 1000000LL;
+    const QSize maxRes = resolutionCombo_->currentData().toSize();
+    s.maxWidth = maxRes.width();
+    s.maxHeight = maxRes.height();
     s.group = QHostAddress(groupEdit_->text().trimmed());
     s.port = static_cast<quint16>(portSpin_->value());
     s.interfaceIndex = srvNetIfCombo_->currentData().toInt();
@@ -339,9 +357,10 @@ void MainWindow::onServerToggle() {
     }
     serverBtn_->setChecked(true);
     serverBtn_->setText("停止分享");
-    log(QString("服务端启动: %1 (%2), %3fps, %4 Mbps, FEC k=16 r=4")
+    log(QString("服务端启动: %1 (%2), 分辨率 %3, %4fps, %5 Mbps, FEC k=16 r=4")
             .arg(encoderCombo_->currentText())
             .arg(monitors_[monitorCombo_->currentIndex()].friendlyName)
+            .arg(resolutionCombo_->currentText())
             .arg(s.fps).arg(mbpsSpin_->value()));
 }
 

@@ -44,6 +44,7 @@ protected:
 private:
     QComboBox*    monitorCombo_  = nullptr;
     QComboBox*    encoderCombo_  = nullptr;
+    QComboBox*    resolutionCombo_ = nullptr;
     QComboBox*    srvNetIfCombo_ = nullptr; // share side outgoing interface
     QComboBox*    netIfCombo_    = nullptr; // watch side interface
     QSpinBox*     fpsSpin_       = nullptr;
