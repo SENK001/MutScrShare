@@ -1,6 +1,7 @@
 #include <QApplication>
 #include <QFile>
 #include <QFont>
+#include <QFontDatabase>
 #include <QIcon>
 #include <QPalette>
 #include <QStyleFactory>
@@ -14,27 +15,30 @@
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
 
-    // Windows 10 Fluent inspired light theme (deterministic on Win10/Win11).
+    // Material Design light theme (deterministic on Win10/Win11).
     QApplication::setStyle(QStyleFactory::create("Fusion"));
-    QFont uiFont(QStringLiteral("Segoe UI"));
-    uiFont.setPointSize(9);
+    const QString uiFamily = QFontDatabase::families().contains(QStringLiteral("Roboto"))
+                                 ? QStringLiteral("Roboto")
+                                 : QStringLiteral("Segoe UI");
+    QFont uiFont(uiFamily);
+    uiFont.setPointSizeF(uiFamily == QStringLiteral("Roboto") ? 9.5 : 9.0);
     uiFont.setStyleHint(QFont::SansSerif);
     QApplication::setFont(uiFont);
     QPalette pal = QApplication::palette();
-    pal.setColor(QPalette::Window, QColor(0xf3, 0xf3, 0xf3));
-    pal.setColor(QPalette::WindowText, QColor(0x1f, 0x1f, 0x1f));
+    pal.setColor(QPalette::Window, QColor(0xfa, 0xfa, 0xfa));
+    pal.setColor(QPalette::WindowText, QColor(0x21, 0x21, 0x21));
     pal.setColor(QPalette::Base, QColor(0xff, 0xff, 0xff));
-    pal.setColor(QPalette::AlternateBase, QColor(0xf3, 0xf2, 0xf1));
-    pal.setColor(QPalette::Text, QColor(0x1f, 0x1f, 0x1f));
+    pal.setColor(QPalette::AlternateBase, QColor(0xf5, 0xf5, 0xf5));
+    pal.setColor(QPalette::Text, QColor(0x21, 0x21, 0x21));
     pal.setColor(QPalette::Button, QColor(0xff, 0xff, 0xff));
-    pal.setColor(QPalette::ButtonText, QColor(0x1f, 0x1f, 0x1f));
-    pal.setColor(QPalette::Highlight, QColor(0x00, 0x78, 0xd4));
+    pal.setColor(QPalette::ButtonText, QColor(0x21, 0x21, 0x21));
+    pal.setColor(QPalette::Highlight, QColor(0x62, 0x00, 0xee));
     pal.setColor(QPalette::HighlightedText, QColor(0xff, 0xff, 0xff));
     pal.setColor(QPalette::ToolTipBase, QColor(0xff, 0xff, 0xff));
-    pal.setColor(QPalette::ToolTipText, QColor(0x1f, 0x1f, 0x1f));
-    pal.setColor(QPalette::PlaceholderText, QColor(0xa1, 0x9f, 0x9d));
+    pal.setColor(QPalette::ToolTipText, QColor(0x21, 0x21, 0x21));
+    pal.setColor(QPalette::PlaceholderText, QColor(0x9e, 0x9e, 0x9e));
     QApplication::setPalette(pal);
-    QFile qss(QStringLiteral(":/ui/win10.qss"));
+    QFile qss(QStringLiteral(":/ui/material.qss"));
     if (qss.open(QIODevice::ReadOnly | QIODevice::Text))
         app.setStyleSheet(QString::fromUtf8(qss.readAll()));
 

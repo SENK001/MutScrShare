@@ -2,7 +2,7 @@
 <RCC version="1.0">
     <qresource prefix="/">
         <file>app.ico</file>
-        <file>ui/win10.qss</file>
+        <file>ui/material.qss</file>
         <file>ui/check.png</file>
         <file>ui/chevron-down.png</file>
         <file>ui/chevron-up.png</file>

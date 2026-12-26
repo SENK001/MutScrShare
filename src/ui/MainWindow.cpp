@@ -6,6 +6,8 @@
 #include <QComboBox>
 #include <QElapsedTimer>
 #include <QFont>
+#include <QFrame>
+#include <QGraphicsDropShadowEffect>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -55,6 +57,14 @@ QLabel* fieldLabel(const QString& text) {
     return label;
 }
 
+void applyElevation(QWidget* widget, int blur, int dy, int alpha) {
+    auto* shadow = new QGraphicsDropShadowEffect(widget);
+    shadow->setBlurRadius(blur);
+    shadow->setOffset(0, dy);
+    shadow->setColor(QColor(0, 0, 0, alpha));
+    widget->setGraphicsEffect(shadow);
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
@@ -72,12 +82,17 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* leftPanel = new QVBoxLayout;
     leftPanel->setSpacing(5);
 
-    // Win10-style app header
-    auto* header = new QHBoxLayout;
+    // Material Design top app bar
+    auto* appBar = new QFrame;
+    appBar->setObjectName("appBar");
+    auto* header = new QHBoxLayout(appBar);
+    header->setContentsMargins(16, 12, 16, 12);
     header->setSpacing(10);
     auto* logo = new QLabel;
+    logo->setObjectName("appLogo");
+    logo->setAlignment(Qt::AlignCenter);
     QPixmap logoPixmap(":/ui/logo.png");
-    logo->setPixmap(logoPixmap.scaled(32, 32, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    logo->setPixmap(logoPixmap.scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     logo->setFixedSize(36, 36);
     auto* titleCol = new QVBoxLayout;
     titleCol->setSpacing(0);
@@ -94,12 +109,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     header->addWidget(logo);
     header->addLayout(titleCol, 1);
     header->addWidget(versionBadge, 0, Qt::AlignVCenter);
-    leftPanel->addLayout(header);
+    leftPanel->addWidget(appBar);
+    applyElevation(appBar, 18, 3, 55);
 
     // sharing group
     auto* shareBox = new QGroupBox("分享 (服务端)");
+    applyElevation(shareBox, 18, 3, 40);
     auto* shareL = new QVBoxLayout(shareBox);
-    shareL->setContentsMargins(12, 14, 12, 12);
+    shareL->setContentsMargins(12, 32, 12, 12);
     shareL->setSpacing(5);
     auto* monRow = new QHBoxLayout;
     monRow->addWidget(fieldLabel("屏幕:"));
@@ -166,8 +183,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     // viewing group
     auto* viewBox = new QGroupBox("观看 (客户端)");
+    applyElevation(viewBox, 18, 3, 40);
     auto* viewL = new QVBoxLayout(viewBox);
-    viewL->setContentsMargins(12, 14, 12, 12);
+    viewL->setContentsMargins(12, 32, 12, 12);
     viewL->setSpacing(5);
     hwDecodeCheck_ = new QCheckBox("硬件解码 (D3D11VA, 不可用时自动软解)");
     hwDecodeCheck_->setChecked(true);
@@ -190,8 +208,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     // session params
     auto* netBox = new QGroupBox("组播会话");
+    applyElevation(netBox, 18, 3, 40);
     auto* netL = new QGridLayout(netBox);
-    netL->setContentsMargins(12, 14, 12, 12);
+    netL->setContentsMargins(12, 32, 12, 12);
     netL->setHorizontalSpacing(8);
     netL->setVerticalSpacing(5);
     groupEdit_ = new QLineEdit(pkt::kDefaultGroup);
